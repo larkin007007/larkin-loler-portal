@@ -48,7 +48,8 @@ export default async function AppHome() {
       </h1>
       <p className="muted" style={{ marginTop: 0, marginBottom: 20 }}>
         {assets.length} assets in this organisation, ordered by next due date.
-        Rows are limited to 200 for this build — the register is virtualised.
+        This list is capped at 200 rows and is not yet searchable or virtualised
+        — it will not carry a 20,000-row register.
       </p>
 
       {assets.length === 0 ? (
