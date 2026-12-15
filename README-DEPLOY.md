@@ -12,7 +12,7 @@ reasons behind each step are in the spec and are not repeated in full here.
 1. Supabase → new project, **region London**, note the **direct** connection
    string (port 5432, not the 6543 pooler).
 2. SQL Editor → paste `db/roles.sql`. Then, from `psql`:
-   `psql "$DIRECT" -v ON_ERROR_STOP=1 -v connector_password="$(openssl rand -base64 24)" -f db/roles-set-password.sql`
+   `psql "$DIRECT" -v ON_ERROR_STOP=1 -v connector_password="$(openssl rand -hex 24)" -f db/roles-set-password.sql`
 3. Apply `db/schema.sql` then migrations **002, 003, 004, 005** — in that order.
 4. Run the three proof queries in §1.4. Query 1 **must** return 0.
 5. Cloudflare → create the R2 bucket. It stays private.
@@ -71,9 +71,76 @@ a two-week live-condition trial.
 
 Region: **London** (`eu-west-2`). Not the default.
 
-Wait for provisioning, then open **Project Settings → Database** and copy the
-**direct** connection string — the one on **port 5432**, not the transaction
-pooler on 6543.
+The new-project screen has several options that matter. Field by field:
+
+**Project name.** Rename it from the default (`<your email>'s Project`) to
+something you will recognise in six months, e.g. `larkin-loler-portal`. It
+cannot be changed from the dashboard afterwards without a support request, and
+it appears in connection strings and the Supabase URL.
+
+**Database password.** Generate it, then **copy it before you leave the
+screen** — Supabase never shows it again. Two notes on that form:
+
+- The password is for the `postgres` superuser. It is **not** the password the
+  application uses. The app connects as `loler_connector`, which you create in
+  §1.3 with a separate generated password. Do not confuse the two.
+- If the password contains `@ / : ? #` or similar, it must be percent-encoded
+  in a connection URL — that is what the warning under the field is telling you.
+  This is not theoretical: tested against the driver this app uses
+  (`pg-connection-string`), a password containing `+` or `/` placed raw in a
+  URL throws `Invalid URL` before it ever reaches Postgres, while the
+  percent-encoded form parses correctly. Base64 output contains both characters.
+
+  So generate with `openssl rand -hex 24` — 48 characters, all URL-safe, no
+  encoding needed anywhere. Use hex for both passwords on this screen and for
+  the connector password in §1.3.
+
+**Region — Europe.** Open the dropdown and confirm it resolves to **London
+(`eu-west-2`)**, not Frankfurt or Ireland. This is a UK statutory record and
+Ch.11 names London specifically. Region cannot be changed later: moving means
+creating a new project and migrating.
+
+**Data access — leave these alone.** All three do something other than what
+this project needs:
+
+| Option | What it does | Set it |
+|---|---|---|
+| Enable Data API | Auto-generates a REST API from your schema, with its own auto-generated grants and RLS defaults | Untick |
+| Grant API access to new tables automatically | Exposes every new table in `public` through that API | Leave unticked |
+| Enable RLS on new tables automatically | Turns on RLS but attaches no policy | Leave unticked |
+
+Two reasons to turn all of it off:
+
+1. **The values above are Supabase's, not ours.** We apply the exact roles and
+   policies from `db/schema.sql` and the migrations. A second, invisible set of
+   auto-generated grants applied at table-creation time makes it impossible to
+   reason about what the public role can reach — and "can the public role reach
+   this table" is the one question that must have a definite answer here.
+2. **The Data API is a public HTTP surface with a publishable key.** This
+   application never uses it: it talks to Postgres directly over `pg` as
+   `loler_connector`. Leaving an unused API pointing at the same tables adds
+   attack surface for nothing. Ch.13's whole approach is *one* controlled path
+   per role.
+
+Your RLS does not depend on that checkbox. It comes from `ALTER TABLE ... ENABLE
+ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` in `db/schema.sql`, per
+table, plus the policies — none of which the dashboard manages.
+
+If the Data API stays ticked by mistake, the application still works; it just
+means you should not use the generated API and should check later that
+`loler_public` still holds no table privileges (§1.4, query 3).
+
+**GitHub (optional) — skip it.** Connecting Supabase to the repo would let
+Supabase apply schema changes on push. Do not: our migrations are applied
+deliberately by hand (Ch.20: versioned, forward-only, reviewed), and a
+push-to-deploy on the database would mean an accidental commit alters a live
+statutory record store.
+
+**Advanced configuration** — no need to expand it.
+
+**Then:** wait for provisioning, open **Project Settings → Database**, and copy
+the **direct** connection string — **port 5432**, not the transaction pooler on
+6543.
 
 ### 1.2 The thing that will silently break everything
 
@@ -105,7 +172,7 @@ password is generated, not typed, and never stored in the repo:
     # set the connector password — generate it, use it, and write it down.
     # It is not recoverable from anywhere; if you lose it, run this again.
     psql -d postgres -v ON_ERROR_STOP=1 \
-         -v connector_password="$(openssl rand -base64 24)" \
+         -v connector_password="$(openssl rand -hex 24)" \
          -f db/roles-set-password.sql
 
     psql -d postgres -v ON_ERROR_STOP=1 -f db/schema.sql
