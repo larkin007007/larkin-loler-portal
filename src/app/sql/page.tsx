@@ -44,7 +44,8 @@ const FILES: SqlFile[] = [
     title: 'Schema',
     what:
       'The 13 tables, the helper functions (current_org, is_staff, current_customer), the append-only triggers, and row-level security ENABLEd and FORCEd on every table.',
-    fails: 'Nothing expected. Run it once.',
+    fails:
+      'Supabase will pop up “Potential issue detected — This query creates tables without enabling Row Level Security”. IT IS A FALSE POSITIVE: this file turns RLS on for ten tables in a DO $$ … LOOP, and the linter only reads literal ALTER TABLE … ENABLE statements, so it cannot see them. Press Cancel, then paste and Run this card anyway. Do NOT press “Run and enable RLS” — it is not needed, and letting a linter apply DDL to a deny-by-default security schema is not something to do blind. Full detail at the bottom of this page.',
   },
   {
     n: 3,
@@ -294,6 +295,63 @@ export default function SqlPage() {
           </div>
         </section>
       ))}
+
+      <section
+        style={{
+          border: '2px solid #c87800',
+          background: 'rgba(200,120,0,0.08)',
+          borderRadius: 10,
+          padding: 18,
+          marginTop: 28,
+        }}
+      >
+        <strong style={{ fontSize: 17 }}>
+          ⚠ Card 2 will show “Potential issue detected” — it is wrong
+        </strong>
+        <p style={{ margin: '10px 0' }}>
+          The SQL Editor lints what it <em>reads</em>. Card 2 turns row-level
+          security on for ten tables inside a <code>DO $$ … LOOP</code>:
+        </p>
+        <pre
+          style={{
+            background: 'rgba(128,128,128,0.15)',
+            padding: 12,
+            borderRadius: 8,
+            overflowX: 'auto',
+            fontSize: 13,
+          }}
+        >{`FOREACH t IN ARRAY ARRAY['customers','sites','assets','inspections',
+                         'documents','asset_models','sds_products',
+                         'label_prints'] LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+END LOOP;`}</pre>
+        <p style={{ margin: '10px 0' }}>
+          The linter only pattern-matches literal{' '}
+          <code>ALTER TABLE … ENABLE ROW LEVEL SECURITY</code> statements. It
+          cannot execute a loop, so it cannot see these and reports the tables
+          as unprotected. <strong>They are not.</strong>
+        </p>
+        <p style={{ margin: '10px 0' }}>
+          For the record — after the whole chain has been applied, every table
+          in <code>public</code> is both enabled <em>and</em> forced (18 of 18
+          here, including the tables added by the migrations), and migration
+          006 <code>RAISE EXCEPTION</code>s if any is not. The four checks at
+          the bottom of this page prove it on your own database.
+        </p>
+        <p style={{ margin: '10px 0' }}>
+          <strong>So: press Cancel, then paste card 2 again and press Run.</strong>{' '}
+          Do <strong>not</strong> press “Run and enable RLS”. It is unnecessary,
+          and you should not let a linter apply DDL to a deny-by-default
+          security schema sight-unseen — the file already handles it, and a
+          stray generated policy is one more thing that has to be audited.
+        </p>
+        <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.8 }}>
+          If you already pressed Cancel: nothing was executed.{' '}
+          <strong>Card 2 has not run yet</strong> — paste it in again and press
+          Run.
+        </p>
+      </section>
 
       <section
         style={{
