@@ -180,6 +180,7 @@ password is generated, not typed, and never stored in the repo:
     psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/003-auth-lookup-policy.sql
     psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/004-public-status-path.sql
     psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/005-sequence-grants.sql
+    psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/006-view-invoker-and-unprotected-tables.sql
 
 `roles.sql` is pure SQL, so it can also be pasted into Supabase's SQL Editor.
 `db/roles-set-password.sql` is the one file that must go through `psql` — it
@@ -210,8 +211,27 @@ Do not skip this. Three queries, all as `loler_connector`:
     psql "..." -c "SET ROLE loler_public; SELECT count(*) FROM assets;"
     -- expect: permission denied
 
+    -- 4. THE VIEWS. A view runs as its OWNER unless security_invoker is set, so
+    --    a view owned by postgres bypasses RLS completely. This is not
+    --    hypothetical — it was a real leak in this schema (4 assets, 2
+    --    inspections, including every public_token, readable with no tenant).
+    psql "..." -c "SET ROLE loler_app; SELECT count(*) FROM asset_public_visibility;"
+    -- expect 0
+    psql "..." -c "SET ROLE loler_app; SELECT count(*) FROM inspection_certificate_state;"
+    -- expect 0
+
+    -- 5. and no table may be left without RLS forced
+    psql "..." -c "SELECT count(*) FROM pg_class c JOIN pg_namespace s
+                     ON s.oid=c.relnamespace WHERE s.nspname='public'
+                     AND c.relkind='r'
+                     AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity);"
+    -- expect 0
+
 If query 1 returns a number greater than zero, **stop**. You are connected as a
 role that bypasses RLS and the whole design is off.
+
+Queries 4 and 5 are what migration 006 guarantees. Run
+`scripts/verify-deploy.sh` with `L` set and it does all five automatically.
 
 ### 1.5 Seed
 
@@ -297,6 +317,25 @@ unauthenticated request, that an unknown token renders the dead-label page
 rather than an error, that the public page leaks none of
 certificate/examiner/signature/sign-in/defect, that `noindex` and `robots.txt`
 are in place. Nine checks, exit 0 when clean.
+
+**Section 7 of that script is the one that matters and the one that needs a
+password.** Export `L` as the same database URL the app uses and it checks the
+database directly:
+
+    export L='postgresql://loler_connector:<pw>@db.<ref>.supabase.co:5432/postgres'
+    scripts/verify-deploy.sh https://portal.larkinloler.com
+
+That section exists because of two leaks found in this project's own schema two
+days before launch — both of which the application looked completely healthy
+with. One: two database views were owned by `postgres` and therefore ran with
+owner privileges, bypassing row-level security entirely; `loler_app` with no
+tenant context could read every asset and every inspection, including the
+`public_token` values that resolve the public status page. Two: four tables
+(`organisations`, `web_sessions`, `refresh_tokens`, `login_attempts`) had no
+row-level security at all, which on Supabase — where `anon` gets a grant by
+default on new tables — would have exposed every tenant's organisation row to
+anyone with the publishable key. Migration 006 fixes both; section 7 proves the
+fix is still in force.
 
 It **cannot** check row-level security from outside — that needs a database
 login, so run the three SQL proofs in §1.4 by hand. They are the ones that

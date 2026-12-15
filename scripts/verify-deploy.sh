@@ -160,6 +160,77 @@ echo "$rb" | grep -q 'Disallow: /a/' \
   || bad "robots.txt does not disallow /a/"
 
 echo
+echo "7. Database isolation (needs psql and \$L)"
+
+# These are the checks that caught two real leaks before launch, and they
+# cannot be done over HTTP: the application looks perfectly healthy while row
+# level security is off. Run them against the SAME database the app uses.
+#
+#   export L='postgresql://loler_connector:<pw>@db.<ref>.supabase.co:5432/postgres'
+#
+# If L is not set this section is SKIPPED and says so, because a skipped check
+# must never look like a passed one.
+if ! command -v psql >/dev/null 2>&1; then
+  note "psql not installed — section 7 SKIPPED, not passed"
+elif [ -z "${L:-}" ]; then
+  note "L not set — section 7 SKIPPED, not passed"
+  note "run:  export L='postgresql://loler_connector:<pw>@db.<ref>.supabase.co:5432/postgres'"
+else
+
+  q() { psql "$L" -X -A -t -c "$1" 2>&1; }
+
+  # 7a. The connector must not be a superuser and must not bypass RLS.
+  ro="$(q "SELECT rolsuper::text || ',' || rolbypassrls::text FROM pg_roles WHERE rolname = current_user;")"
+  case "$ro" in
+    "false,false") ok "connected role is not superuser and cannot bypass RLS" ;;
+    "false,true")  bad "connected role has BYPASSRLS — every policy is decoration" ;;
+    "true,"*)      bad "connected role is a SUPERUSER — the Supabase default, and it disables all isolation" ;;
+    *)             bad "could not determine role privileges: $ro" ;;
+  esac
+
+  # 7b. loler_app with no tenant context must see zero rows, through tables AND
+  #     through views. Views run as their owner unless security_invoker is set,
+  #     which is how two leaks were found: 4 assets and 2 inspections readable
+  #     with no tenant at all.
+  for obj in assets inspections customers documents \
+             asset_public_visibility inspection_certificate_state; do
+    n="$(q "SET ROLE loler_app; SELECT count(*) FROM $obj;" | tail -1)"
+    if [ "$n" = "0" ]; then
+      ok "loler_app with no tenant context sees 0 rows in $obj"
+    elif echo "$n" | grep -qi 'permission denied'; then
+      ok "loler_app is denied $obj entirely"
+    else
+      bad "loler_app with NO tenant context read $n rows from $obj — cross-tenant leak"
+    fi
+  done
+
+  # 7c. loler_public must hold no table privilege at all.
+  n="$(q "SET ROLE loler_public; SELECT count(*) FROM assets;" | tail -1)"
+  echo "$n" | grep -qi 'permission denied' \
+    && ok "loler_public holds no privilege on assets" \
+    || bad "loler_public read assets ($n) — the public role must have table access denied"
+
+  # 7d. The public function must be callable; without it every public page 404s.
+  out="$(q "SET ROLE loler_public; SELECT * FROM public_asset_status('ffffffffffffffffffff') LIMIT 1;")"
+  case "$out" in
+    *"permission denied"*) bad "loler_public cannot execute public_asset_status — the public page will be dead for every token" ;;
+    *) ok "public_asset_status is executable by loler_public" ;;
+  esac
+
+  # 7e. Every table in public must have RLS enabled AND forced.
+  n="$(q "SELECT count(*) FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace WHERE s.nspname='public' AND c.relkind='r' AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity);" | tail -1)"
+  [ "$n" = "0" ] \
+    && ok "every table in public has RLS enabled and forced" \
+    || bad "$n table(s) in public have RLS off or unforced"
+
+  # 7f. No view may run as its owner.
+  n="$(q "SELECT count(*) FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace WHERE s.nspname='public' AND c.relkind='v' AND NOT EXISTS (SELECT 1 FROM pg_options_to_table(c.reloptions) WHERE option_name='security_invoker' AND option_value='true');" | tail -1)"
+  [ "$n" = "0" ] \
+    && ok "every view sets security_invoker (no RLS bypass through a view)" \
+    || bad "$n view(s) do not set security_invoker — they run as owner and bypass RLS"
+fi
+
+echo
 echo "────────────────────────────────────────────────────────────"
 printf '  %d passed, %d failed\n\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] || exit 1
