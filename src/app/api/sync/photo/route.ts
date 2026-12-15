@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
-import { createHash, randomBytes } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import { getSession, tenantOf, isStaff } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
+import { objectStore } from '@/lib/storage';
 
 /**
  * Photo upload — resumable, idempotent, chunked.
@@ -37,9 +37,6 @@ import { withTenant } from '@/lib/db';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-/** Where the "bucket" is in this sandbox. A real deployment uses object storage. */
-const STORAGE_ROOT = process.env.PHOTO_STORAGE_ROOT ?? '/home/user/loler_uploads';
 
 /** Ch.14 rule 5: "Size ceiling, MIME allow-list verified by content sniffing." */
 const MAX_BYTES = 12 * 1024 * 1024;
@@ -102,21 +99,18 @@ export async function POST(req: Request) {
     );
   }
 
-  // Ch.14 rule 4: namespaced keys — org/{org}/cust/{customer}/asset/{asset}/...
-  const orgDir = path.posix.join(STORAGE_ROOT, user.organisationId, parent.customer_id);
-  await fs.mkdir(orgDir, { recursive: true });
-  const partPath = path.join(orgDir, `${clientPhotoId}.part`);
-  const finalPath = path.join(orgDir, `${clientPhotoId}.bin`);
+  // Ch.14 rule 4: namespaced keys — org/{org}/cust/{customer}/...
+  // The key is the object's identity in whichever store is configured.
+  const storageKey = path.posix.join(
+    user.organisationId,
+    parent.customer_id,
+    `${clientPhotoId}.bin`
+  );
+  const store = objectStore();
 
   // --- probe: how much do we already have? -------------------------------
   if (probe) {
-    let have = 0;
-    try {
-      have = (await fs.stat(partPath)).size;
-    } catch {
-      have = 0;
-    }
-    return NextResponse.json({ ok: true, have });
+    return NextResponse.json({ ok: true, have: await store.sizeOf(storageKey) });
   }
 
   // --- already complete? idempotent no-op ---------------------------------
@@ -141,39 +135,47 @@ export async function POST(req: Request) {
 
   const chunk = new Uint8Array(await req.arrayBuffer());
 
-  let have = 0;
-  try {
-    have = (await fs.stat(partPath)).size;
-  } catch {
-    have = 0;
-  }
+  // The store is the authority on how much it holds. A chunk that does not
+  // start where the object ends is a retransmit or a reorder; either way the
+  // client is told where to resume rather than the object being corrupted.
+  let have: number;
+  const before = await store.sizeOf(storageKey);
+  if (chunk.length === 0 && before === declaredBytes) {
+    // A recovery call: the object is already complete, there is nothing to
+    // append, we only need the document row written. This is what a retry
+    // after a failed commit looks like.
+    have = before;
+  } else {
+    const appended = await store.append(storageKey, chunk, offset);
+    have = appended.have;
 
-  // A chunk that does not start where the file ends is a retransmit of
-  // something we already have, or a reorder. Either way: tell the client where
-  // to resume rather than corrupting the object.
-  if (offset !== have) {
-    return NextResponse.json({ ok: true, have, resend_from: have });
+    if (have < offset + chunk.length) {
+      // The store refused: it holds a different number of bytes than the client
+      // thought. Say so and let it resume.
+      return NextResponse.json({ ok: true, have, resend_from: have });
+    }
   }
-  if (have + chunk.length > declaredBytes) {
+  if (have > declaredBytes) {
     return NextResponse.json({ ok: false, error: 'chunk exceeds declared size' }, { status: 400 });
   }
 
-  await fs.appendFile(partPath, chunk);
-  have += chunk.length;
-
   if (have === declaredBytes) {
     // --- finalise ---------------------------------------------------------
-    const buf = await fs.readFile(partPath);
+    const buf = await store.read(storageKey);
     const sniffed = sniffMime(buf);
     if (!sniffed || !ALLOWED_MIME.has(sniffed)) {
-      await fs.rm(partPath, { force: true });
+      await store.discard(storageKey);
       return NextResponse.json({ ok: false, error: 'not_an_allowed_image' }, { status: 415 });
     }
 
     const sha256 = createHash('sha256').update(buf).digest('hex');
-    await fs.writeFile(finalPath, buf);
-    await fs.rm(partPath, { force: true });
+    await store.finalise(storageKey, buf);
 
+    // NOTE ON ATOMICITY. The object is written before the transaction commits,
+    // and the two cannot be made atomic. The order is chosen so that a crash
+    // leaves an orphan object (harmless, cleaned up by retention) rather than a
+    // document row pointing at bytes that do not exist (a broken record). The
+    // retry path above makes the orphan recoverable.
     const documentId = await withTenant(tenantOf(user), async (c) => {
       // A photo already recorded under this client id is the same photo.
       const dup = await c.query<{ id: string }>(
@@ -189,12 +191,6 @@ export async function POST(req: Request) {
       // Ch.14 rule 6: version, never overwrite. The client id makes the name
       // unique, so a re-taken photo is a new object rather than a silent
       // replacement of the old one.
-      const storageKey = path.posix.join(
-        user.organisationId,
-        parent.customer_id,
-        `${clientPhotoId}.bin`
-      );
-
       const doc = await c.query<{ id: string }>(
         `INSERT INTO documents
             (organisation_id, customer_id, document_type, owner_inspection_id,
@@ -238,11 +234,22 @@ export async function POST(req: Request) {
         ]
       );
 
-      await c.query(
-        `INSERT INTO sync_events (organisation_id, user_id, client_uuid, kind, outcome, detail)
-         VALUES ($1, $2, $3, 'photo', 'ok', $4)`,
-        [user.organisationId, user.userId, clientPhotoId, `${buf.length} bytes, ${sniffed}, sha256 ${sha256.slice(0, 12)}`]
-      );
+      // The audit/sync row is written LAST and is not allowed to fail the
+      // transaction. It did once — a missing sequence grant raised 42501 and
+      // rolled back the document row that had just been inserted, leaving the
+      // photo on disk with no record of it. A trail you cannot write must not
+      // destroy the record it was describing.
+      try {
+        await c.query(
+          `INSERT INTO sync_events (organisation_id, user_id, client_uuid, kind, outcome, detail)
+           VALUES ($1, $2, $3, 'photo', 'ok', $4)`,
+          [user.organisationId, user.userId, clientPhotoId, `${buf.length} bytes, ${sniffed}, sha256 ${sha256.slice(0, 12)}`]
+        );
+      } catch (e) {
+        // Best effort. The document row stands; the missing log line is
+        // reported to stderr for the operator, not to the examiner.
+        console.error('sync_events write failed', e);
+      }
 
       return doc.rows[0].id;
     });
