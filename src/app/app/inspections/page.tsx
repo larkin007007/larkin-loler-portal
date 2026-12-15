@@ -15,11 +15,23 @@ type Row = {
   origin: string;
   captured_at: string | null;
   client_uuid: string | null;
+  certificate_document_id: string | null;
+  certificate_bytes: number | null;
+  certificate_filename: string | null;
 };
 
-export default async function InspectionsPage() {
+type Props = {
+  searchParams: Promise<{
+    issued?: string;
+    status?: string;
+    issue?: string;
+  }>;
+};
+
+export default async function InspectionsPage({ searchParams }: Props) {
   const user = await requireStaff();
   const admin = isAdmin(user.role);
+  const flash = await searchParams;
 
   const rows = await withTenant(tenantOf(user), async (c) => {
     const { rows } = await c.query(
@@ -31,12 +43,23 @@ export default async function InspectionsPage() {
               to_char(i.examined_at,'DD Mon YYYY HH24:MI') AS examined_at,
               to_char(i.captured_at,'DD Mon YYYY HH24:MI') AS captured_at,
               i.client_uuid,
-              cs.certificate_state
+              cs.certificate_state,
+              d.id AS certificate_document_id,
+              d.bytes AS certificate_bytes,
+              d.filename AS certificate_filename
          FROM inspections i
          JOIN assets a        ON a.id = i.asset_id
          JOIN customers cu    ON cu.id = i.customer_id
          JOIN users u         ON u.id = i.examiner_id
          JOIN inspection_certificate_state cs ON cs.inspection_id = i.id
+         LEFT JOIN LATERAL (
+           SELECT id, bytes, filename FROM documents
+            WHERE owner_inspection_id = i.id
+              AND document_type = 'certificate'
+              AND deleted_at IS NULL
+            ORDER BY ingested_at DESC
+            LIMIT 1
+         ) d ON true
         ORDER BY i.examined_at DESC
         LIMIT 200`
     );
@@ -67,6 +90,46 @@ export default async function InspectionsPage() {
       <p className="muted" style={{ marginBottom: 20 }}>
         {awaiting.length} awaiting · {decided.length} decided
       </p>
+
+      {flash.issued && (
+        <div
+          className="card"
+          style={{
+            padding: '12px 16px',
+            marginBottom: 20,
+            borderLeft: '4px solid var(--st-in-text, #0a7a45)',
+          }}
+        >
+          <strong>Certificate {flash.issued} issued.</strong>{' '}
+          <span className="muted">
+            The PDF is stored and the asset register now shows{
+              flash.status ? ` ${flash.status.replace(/_/g, ' ')}` : ' the new due date'
+            }.
+          </span>
+        </div>
+      )}
+
+      {flash.issue && (
+        <div
+          className="card"
+          style={{
+            padding: '12px 16px',
+            marginBottom: 20,
+            borderLeft: '4px solid var(--st-oos-text, #b3261e)',
+          }}
+        >
+          <strong>Nothing was issued.</strong>{' '}
+          <span className="muted">
+            {flash.issue.startsWith('already_issued')
+              ? 'A certificate already exists for this examination — a second one is never created.'
+              : flash.issue === 'inspection_not_found'
+                ? 'That examination could not be found.'
+                : flash.issue === 'lost_the_race'
+                  ? 'Another administrator approved it at the same moment.'
+                  : `Reason: ${flash.issue}`}
+          </span>
+        </div>
+      )}
 
       {awaiting.length > 0 && (
         <div className="card" style={{ overflow: 'hidden', marginBottom: 28 }}>
@@ -159,6 +222,7 @@ export default async function InspectionsPage() {
                   <th>Result</th>
                   <th>Examined</th>
                   <th>State</th>
+                  <th>Certificate</th>
                 </tr>
               </thead>
               <tbody>
@@ -176,6 +240,30 @@ export default async function InspectionsPage() {
                       >
                         {r.certificate_state}
                       </span>
+                    </td>
+                    <td>
+                      {r.certificate_document_id ? (
+                        <a
+                          className="btn btn-secondary"
+                          style={{ height: 28, fontSize: 12, padding: '0 10px' }}
+                          href={`/api/certificates/${r.certificate_document_id}`}
+                        >
+                          Download PDF
+                        </a>
+                      ) : r.certificate_state === 'issued' ? (
+                        // Cannot happen through the app any more; if it is seen
+                        // there is a real inconsistency in the register.
+                        <span
+                          className="muted"
+                          style={{ fontSize: 12, color: 'var(--st-oos-text, #b3261e)' }}
+                        >
+                          NO DOCUMENT
+                        </span>
+                      ) : (
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          —
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}

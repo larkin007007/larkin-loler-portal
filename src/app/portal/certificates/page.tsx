@@ -9,6 +9,8 @@ type Cert = {
   result: string;
   certificate_state: string;
   examined_at: string;
+  document_id: string | null;
+  filename: string | null;
 };
 
 export default async function CertificatesPage() {
@@ -19,10 +21,20 @@ export default async function CertificatesPage() {
     const { rows } = await c.query(
       `SELECT a.asset_tag, a.description, i.result,
               cs.certificate_state,
-              to_char(i.examined_at,'DD Mon YYYY') AS examined_at
+              to_char(i.examined_at,'DD Mon YYYY') AS examined_at,
+              d.id     AS document_id,
+              d.filename AS filename
          FROM inspections i
          JOIN assets a ON a.id = i.asset_id
          JOIN inspection_certificate_state cs ON cs.inspection_id = i.id
+         LEFT JOIN LATERAL (
+           SELECT id, filename FROM documents
+            WHERE owner_inspection_id = i.id
+              AND document_type = 'certificate'
+              AND deleted_at IS NULL
+            ORDER BY ingested_at DESC
+            LIMIT 1
+         ) d ON true
         ORDER BY i.examined_at DESC
         LIMIT 200`
     );
@@ -59,6 +71,7 @@ export default async function CertificatesPage() {
                   <th>Examined</th>
                   <th>Result</th>
                   <th>State</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
@@ -71,6 +84,21 @@ export default async function CertificatesPage() {
                     <td>{c.result.replace(/_/g, ' ')}</td>
                     <td>
                       <span className="pill pill-in_test">issued</span>
+                    </td>
+                    <td>
+                      {c.document_id ? (
+                        <a
+                          className="btn btn-secondary"
+                          style={{ height: 28, fontSize: 12, padding: '0 10px' }}
+                          href={`/api/certificates/${c.document_id}`}
+                        >
+                          Download PDF
+                        </a>
+                      ) : (
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          Not on file — contact the office
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}

@@ -1,0 +1,275 @@
+import 'server-only';
+import { createHash } from 'node:crypto';
+import type { PoolClient } from 'pg';
+import { withTenant, type TenantContext } from '@/lib/db';
+import { objectStore } from '@/lib/storage';
+import { renderCertificate, certificateReference } from '@/lib/certificate';
+
+/**
+ * Issuing a certificate.
+ *
+ * This is the step that was missing: approving an examination wrote a review
+ * row and stopped. The state view said `issued`, but `documents` had no
+ * certificate and the asset's status and next-due date were untouched — so the
+ * register still showed FLT-002 as `due_soon` while the approving examination
+ * said it was good until June. A register that disagrees with its own
+ * certificates is worse than no register.
+ *
+ * Four things must happen, and they must happen together or not at all:
+ *
+ *   1. inspection_reviews   — the decision (append-only)
+ *   2. documents            — the certificate bytes, sha256 recorded (Ch.14 rule 1)
+ *   3. assets               — status, last_examined_at, next_due_at
+ *   4. audit_events         — what was issued, by whom
+ *
+ * The ordering is deliberate. Bytes go to the object store FIRST, outside the
+ * transaction, because a transaction cannot roll back an S3 put. If the
+ * database then fails, we are left with an orphan object and no row — which is
+ * recoverable and inert; the reverse (a row pointing at bytes that do not
+ * exist) is a broken certificate link handed to a client. Same ordering as the
+ * photo path, for the same reason.
+ */
+
+export type IssueOutcome =
+  | { ok: true; documentId: string; reference: string; bytes: number; status: string }
+  | { ok: false; reason: string };
+
+/** Derive the register status from a pass and a due date. */
+export function statusFor(nextDueAt: Date, now = new Date()): string {
+  const due = new Date(Date.UTC(
+    nextDueAt.getUTCFullYear(),
+    nextDueAt.getUTCMonth(),
+    nextDueAt.getUTCDate()
+  ));
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const days = Math.round((due.getTime() - today.getTime()) / 86_400_000);
+  if (days < 0) return 'overdue';
+  if (days <= 30) return 'due_soon';
+  return 'in_test';
+}
+
+type InspectionRow = {
+  id: string;
+  organisation_id: string;
+  customer_id: string;
+  asset_id: string;
+  examination_type: string;
+  examined_at: string;
+  next_due_at: string;
+  result: 'pass' | 'pass_defects' | 'fail';
+  form_data: Record<string, unknown> | null;
+  examiner_id: string;
+  asset_tag: string;
+  asset_description: string;
+  serial_number: string | null;
+  swl_kg: number | null;
+  site_name: string | null;
+  customer_name: string;
+  customer_trading_name: string | null;
+  organisation_name: string;
+  examiner_name: string;
+  certificate_state: string;
+  existing_document_id: string | null;
+};
+
+export async function issueCertificate(
+  ctx: TenantContext,
+  inspectionId: string,
+  approvedByName: string
+): Promise<IssueOutcome> {
+  // ---------------------------------------------------------------- read ---
+  const info = await withTenant(ctx, async (c) => {
+    const { rows } = await c.query<InspectionRow>(
+      `SELECT i.id, i.organisation_id, i.customer_id, i.asset_id,
+              i.examination_type, i.examined_at, i.next_due_at, i.result,
+              i.form_data, i.examiner_id,
+              a.asset_tag, a.description AS asset_description,
+              a.serial_number, a.swl_kg,
+              s.name AS site_name,
+              cu.name AS customer_name, cu.trading_name AS customer_trading_name,
+              o.name AS organisation_name,
+              u.name AS examiner_name,
+              cs.certificate_state,
+              (SELECT d.id FROM documents d
+                WHERE d.owner_inspection_id = i.id
+                  AND d.document_type = 'certificate'
+                  AND d.deleted_at IS NULL
+                LIMIT 1) AS existing_document_id
+         FROM inspections i
+         JOIN assets a      ON a.id = i.asset_id
+         JOIN customers cu  ON cu.id = i.customer_id
+         JOIN organisations o ON o.id = i.organisation_id
+         JOIN users u       ON u.id = i.examiner_id
+         LEFT JOIN sites s  ON s.id = a.site_id
+         JOIN inspection_certificate_state cs ON cs.inspection_id = i.id
+        WHERE i.id = $1`,
+      [inspectionId]
+    );
+    return rows[0] ?? null;
+  });
+
+  if (!info) return { ok: false, reason: 'inspection_not_found' };
+
+  // Already has a certificate: issuing again would create a second statutory
+  // document for one examination. Idempotent, not an error to shout about.
+  if (info.existing_document_id) {
+    return {
+      ok: false,
+      reason: `already_issued:${info.existing_document_id}`,
+    };
+  }
+
+  const nextDue = new Date(`${info.next_due_at}T00:00:00Z`);
+  const examinedAt = new Date(info.examined_at);
+
+  // ------------------------------------------------------ render + store ---
+  const reference = certificateReference(info.id);
+  const issuedAt = new Date();
+
+  const rendered = await renderCertificate({
+    organisationName: info.organisation_name,
+    customerName: info.customer_trading_name || info.customer_name,
+    assetTag: info.asset_tag,
+    assetDescription: info.asset_description,
+    serialNumber: info.serial_number,
+    swlKg: info.swl_kg,
+    location: info.site_name,
+    examinationType: info.examination_type,
+    examinedAt,
+    nextDueAt: nextDue,
+    result: info.result,
+    defects:
+      typeof info.form_data?.defects === 'string'
+        ? (info.form_data.defects as string)
+        : null,
+    examinerName: info.examiner_name,
+    examinerRef:
+      typeof info.form_data?.examinerRef === 'string'
+        ? (info.form_data.examinerRef as string)
+        : null,
+    certificateRef: reference,
+    issuedAt,
+    approvedByName,
+  });
+
+  // Ch.14 rule 5: namespaced keys. Ch.14 rule 6: version, never overwrite —
+  // the inspection id is in the key, so a differing byte array here would be a
+  // different object rather than a silent replacement of an issued record.
+  const storageKey = `${info.organisation_id}/${info.customer_id}/certificate-${info.id}.pdf`;
+  const store = objectStore();
+  await store.finalise(storageKey, rendered.bytes);
+
+  // ------------------------------------------------------------ the rows ---
+  try {
+    const outcome = await withTenant(ctx, async (c: PoolClient) => {
+      // Claim the issue atomically. If two administrators press Approve at the
+      // same moment, one wins; the loser sees no row and stops before it can
+      // write a second review or a second certificate.
+      const review = await c.query<{ id: string }>(
+        `INSERT INTO inspection_reviews (organisation_id, inspection_id, reviewer_id, decision)
+         SELECT $1, $2, $3, 'approved'
+          WHERE NOT EXISTS (
+            SELECT 1 FROM documents
+             WHERE owner_inspection_id = $2
+               AND document_type = 'certificate'
+               AND deleted_at IS NULL)
+         RETURNING id`,
+        [ctx.organisationId, inspectionId, ctx.userId]
+      );
+      if (review.rowCount === 0) {
+        return { ok: false as const, reason: 'lost_the_race' };
+      }
+
+      const doc = await c.query<{ id: string }>(
+        `INSERT INTO documents (
+           organisation_id, customer_id, document_type,
+           owner_inspection_id, storage_key, filename, mime_type,
+           bytes, sha256, visibility, uploaded_by)
+         VALUES ($1, $2, 'certificate', $3, $4, $5, 'application/pdf', $6, $7,
+                 'customer', $8)
+         RETURNING id`,
+        [
+          info.organisation_id,
+          info.customer_id,
+          inspectionId,
+          storageKey,
+          rendered.filename,
+          rendered.bytes.length,
+          rendered.sha256,
+          ctx.userId,
+        ]
+      );
+
+      // A failed examination must not extend the asset's life. Only a pass
+      // (with or without defects) moves the register forward.
+      let newStatus: string;
+      if (info.result === 'fail') {
+        newStatus = 'out_of_service';
+        await c.query(
+          `UPDATE assets
+              SET status = 'out_of_service',
+                  out_of_service_at = coalesce(out_of_service_at, now()),
+                  last_examined_at = $2,
+                  updated_at = now()
+            WHERE id = $1`,
+          [info.asset_id, examinedAt]
+        );
+      } else {
+        newStatus = statusFor(nextDue, issuedAt);
+        await c.query(
+          `UPDATE assets
+              SET status = $2,
+                  last_examined_at = $3,
+                  next_due_at = $4,
+                  out_of_service_at = NULL,
+                  updated_at = now()
+            WHERE id = $1`,
+          [info.asset_id, newStatus, examinedAt, info.next_due_at]
+        );
+      }
+
+      await c.query(
+        `INSERT INTO audit_events (organisation_id, actor_user_id, action,
+                                   entity_type, entity_id, detail)
+         VALUES ($1, $2, 'certificate.issued', 'document', $3, $4)`,
+        [
+          info.organisation_id,
+          ctx.userId,
+          doc.rows[0].id,
+          `${reference} for ${info.asset_tag} · sha256 ${rendered.sha256.slice(0, 16)}… · status ${newStatus}`,
+        ]
+      );
+
+      return { ok: true as const, documentId: doc.rows[0].id, status: newStatus };
+    });
+
+    if (!outcome.ok) {
+      // The claim failed, so nothing references these bytes. Clean up rather
+      // than leaving an orphan.
+      await store.discard(storageKey).catch(() => {});
+      return { ok: false, reason: outcome.reason };
+    }
+
+    return {
+      ok: true,
+      documentId: outcome.documentId,
+      reference,
+      bytes: rendered.bytes.length,
+      status: outcome.status,
+    };
+  } catch (err) {
+    // DB write failed after the object landed. Deleting it keeps the bucket
+    // tidy; if the delete also fails the object is inert and unreferenced.
+    await store.discard(storageKey).catch(() => {});
+    throw err;
+  }
+}
+
+/** SHA-256 of the certificate currently on file, for the verify line. */
+export function shortHash(sha256: string): string {
+  return sha256.slice(0, 16);
+}
+
+export function hashBytes(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
