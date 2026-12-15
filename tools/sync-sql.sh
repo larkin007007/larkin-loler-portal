@@ -25,6 +25,14 @@ cp "$SQL_SRC/db/schema.sql" "$OUT/2-schema.sql"
 # nor transactional, so an interrupted run can leave a half-built schema.
 cp "$SQL_SRC/db/state-check.sql" "$OUT/0-state-check.sql"
 
+# Not numbered cards either: the two post-deployment verification files.
+#   verify.sql          run in the SQL Editor (as postgres) — checks the roles,
+#                       RLS, views, function ownership and grants.
+#   prove-isolation.sql the one that matters, run as loler_connector over psql
+#                       — with no tenant context the app role must see zero rows.
+cp "$SQL_SRC/db/verify.sql"          "$OUT/verify.sql"
+cp "$SQL_SRC/db/prove-isolation.sql" "$OUT/prove-isolation.sql"
+
 i=3
 for f in "$SQL_SRC"/db/migrations/00*.sql; do
   base="$(basename "$f")"          # e.g. 002-approval-and-visibility.sql

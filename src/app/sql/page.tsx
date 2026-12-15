@@ -189,6 +189,71 @@ export default function SqlPage() {
         </p>
       </details>
 
+      <section
+        style={{
+          border: '2px solid #0a7d4f',
+          background: 'rgba(10,125,79,0.07)',
+          borderRadius: 10,
+          padding: 18,
+          margin: '24px 0',
+        }}
+      >
+        <strong style={{ fontSize: 17 }}>
+          ✅ All 8 cards done — now prove it worked
+        </strong>
+        <p style={{ margin: '10px 0' }}>
+          Running the cards successfully means the SQL executed. It does not
+          prove the isolation is in force. One query does that — paste it in
+          the SQL Editor and press Run:
+        </p>
+        <p style={{ margin: '10px 0' }}>
+          <a href="/sql/verify.sql" download>
+            <strong>verify.sql</strong>
+          </a>{' '}
+          — five result sets, every row must say <code>PASS</code>.
+        </p>
+        <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
+          It checks: the four roles have the right attributes (only the
+          connector may log in; none may be superuser or bypass RLS) · the
+          connector is a member of all three working roles · all 18 tables are
+          RLS-enabled <em>and</em> forced · both views set{' '}
+          <code>security_invoker</code> · the two <code>SECURITY DEFINER</code>{' '}
+          functions are owned by a role that can see through FORCE RLS ·{' '}
+          <code>loler_public</code> holds no table privilege.
+        </p>
+        <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
+          <strong>If any row says FAIL</strong>, stop and send it to me — do not
+          proceed to the app.
+        </p>
+        <hr style={{ border: 0, borderTop: '1px solid rgba(128,128,128,0.3)', margin: '16px 0' }} />
+        <p style={{ margin: '10px 0' }}>
+          <a href="/sql/prove-isolation.sql" download>
+            <strong>prove-isolation.sql</strong>
+          </a>{' '}
+          — the one that actually matters, and it must be run from a terminal as{' '}
+          <code>loler_connector</code>, <strong>not</strong> in the SQL Editor.
+          The editor is always <code>postgres</code>, which bypasses RLS, so it
+          would prove nothing.
+        </p>
+        <pre
+          style={{
+            background: 'rgba(128,128,128,0.15)',
+            padding: 12,
+            borderRadius: 8,
+            overflowX: 'auto',
+            fontSize: 12,
+          }}
+        >{`psql "postgresql://loler_connector.<project-ref>:<connector-password>\\
+  @aws-0-eu-west-2.pooler.supabase.com:5432/postgres?sslmode=require" \\
+  -f prove-isolation.sql`}</pre>
+        <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
+          It sets <code>ROLE loler_app</code> with no tenant context and counts
+          rows. Every count must be <strong>0</strong>. A row there is a
+          cross-tenant leak. It exits non-zero if anything fails, so it can go
+          in CI later.
+        </p>
+      </section>
+
       <details style={{ margin: '20px 0', fontSize: 14 }}>
         <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
           Which button do I press in the SQL Editor?
