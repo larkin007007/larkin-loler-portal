@@ -9,15 +9,21 @@ reasons behind each step are in the spec and are not repeated in full here.
 
 ## The 10-minute version
 
-1. Supabase → new project, **region London**, note the **direct** connection
-   string (port 5432, not the 6543 pooler).
-2. SQL Editor → paste `db/roles.sql`. Then, from `psql`:
+1. Supabase → new project, **region London**. Two strings, both from **Connect**:
+   the direct one (`db.<ref>.supabase.co:5432`, **IPv6 only** — for `psql` and
+   migrations) and the **shared pooler, transaction mode**
+   (`aws-0-eu-west-2.pooler.supabase.com:6543`, IPv4 — for Vercel).
+2. SQL Editor → paste `db/roles.sql` (pure SQL, no `psql` needed). Then the
+   connector password — this one file must go through `psql` on a machine with
+   IPv6, because it takes a variable:
    `psql "$DIRECT" -v ON_ERROR_STOP=1 -v connector_password="$(openssl rand -hex 24)" -f db/roles-set-password.sql`
-3. Apply `db/schema.sql` then migrations **002, 003, 004, 005** — in that order.
-4. Run the three proof queries in §1.4. Query 1 **must** return 0.
+3. Apply `db/schema.sql` then migrations **002 → 007**, in that order. All pure
+   SQL — the SQL Editor can run them.
+4. Run the five proof queries in §1.4. Query 1 **must** return 0.
 5. Cloudflare → create the R2 bucket. It stays private.
 6. GitHub → get the code up (see §6).
-7. Vercel → import the repo, set the env vars from §3, deploy.
+7. Vercel → import the repo, set `DATABASE_URL` to the **pooler** string with the
+   `loler_connector.<ref>` username and `DB_POOL_MAX=1`, deploy.
 8. DNS → the four records in §4.
 9. Run `scripts/verify-deploy.sh` against the live URL.
 
@@ -138,9 +144,59 @@ statutory record store.
 
 **Advanced configuration** — no need to expand it.
 
-**Then:** wait for provisioning, open **Project Settings → Database**, and copy
-the **direct** connection string — **port 5432**, not the transaction pooler on
-6543.
+**Then:** wait for provisioning, then open **Connect** at the top of the project
+page and choose the right string for where the code runs.
+
+### Which connection string, and why the answer changed
+
+The direct host `db.<ref>.supabase.co` is **IPv6-only** on Free and Pro — that is
+documented, and measured against this project:
+
+    $ dig +short db.<ref>.supabase.co A       → (nothing)
+    $ dig +short db.<ref>.supabase.co AAAA    → 2a05:d01c:1b7:9300:...
+    $ dig +short aws-0-eu-west-2.pooler.supabase.com A → 18.169.28.97, ...
+
+Vercel serverless functions cannot reach an IPv6-only endpoint. So the direct
+string I recommended earlier does **not** work for a Vercel deployment, even
+though it works from `psql` on a machine with IPv6 (and from a VPS, EC2 or any
+long-running container that has IPv6).
+
+What to use, by context:
+
+| Where the code runs | Use | Port |
+|---|---|---|
+| Vercel (production) | **shared pooler, transaction mode** | 6543 |
+| `psql` from a machine with IPv6 | direct connection | 5432 |
+| `psql` on an IPv4-only network | shared pooler, **session** mode | 5432 |
+| Migrations, `pg_dump`, restore | direct connection | 5432 |
+
+The pooler host is **not** derivable from the region — a region can have several
+pooler clusters. Copy the host from the Connect dialog; for this project it is
+`aws-0-eu-west-2.pooler.supabase.com`.
+
+A custom role works through the pooler. Supabase's docs: "If you connect as a
+custom role through the shared pooler, the username is `[ROLE].[PROJECT-REF]`."
+So the Vercel `DATABASE_URL` is:
+
+    postgresql://loler_connector.xdspylwbpnqkpbwtqtrw:<connector-password>@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require
+
+Three things about that string, each of which causes a specific error if wrong:
+
+- **the username carries the project ref** — `loler_connector.<ref>`, not plain
+  `loler_connector`. Plain gives "Tenant or user not found".
+- **the database is `/postgres`** — omit it and some drivers send the role name
+  as the database, which the pooler rejects with 28P01.
+- **`?sslmode=require`** — the pooler is on the public internet.
+
+Transaction mode is fine for this application: every query already runs inside
+`BEGIN ... COMMIT` with `SET LOCAL ROLE` and `set_config(..., true)`, and there
+are no named prepared statements. Both of those are what transaction mode
+requires; a session-level `SET` or a `WITH HOLD` cursor would not survive.
+
+For Vercel also set `DB_POOL_MAX=1`. Each serverless instance keeps its own
+pool, and Supabase's guidance is explicit: "Set the pool to 1 connection. The
+client is shared by every invocation on that warm instance, so this caps the
+instance, not the request." Locally the default is 10.
 
 ### 1.2 The thing that will silently break everything
 
@@ -181,6 +237,7 @@ password is generated, not typed, and never stored in the repo:
     psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/004-public-status-path.sql
     psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/005-sequence-grants.sql
     psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/006-view-invoker-and-unprotected-tables.sql
+    psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/007-supabase-pooler-compatibility.sql
 
 `roles.sql` is pure SQL, so it can also be pasted into Supabase's SQL Editor.
 `db/roles-set-password.sql` is the one file that must go through `psql` — it
@@ -194,34 +251,37 @@ insert that uses a serial sequence fails with
 
 ### 1.4 Prove the isolation before you go any further
 
-Do not skip this. Three queries, all as `loler_connector`:
+Do not skip this. Five queries, all as `loler_connector`. Define the connection
+first — the pooler string is the one that works from any network:
+
+    export L='postgresql://loler_connector.<project-ref>:<connector-password>@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require'
 
     -- 1. a bare connection with no tenant context must see NOTHING
-    psql "postgresql://loler_connector:<pw>@db.<ref>.supabase.co:5432/postgres" \
+    psql "$L" \
       -c "SET ROLE loler_app; SELECT count(*) FROM assets;"
     -- expect 0
 
     -- 2. loler_auth must find users (pre-auth lookup) and nothing else
-    psql "..." -c "SET ROLE loler_auth; SELECT count(*) FROM users;"
+    psql "$L" -c "SET ROLE loler_auth; SELECT count(*) FROM users;"
     -- expect your user count
-    psql "..." -c "SET ROLE loler_auth; SELECT count(*) FROM assets;"
+    psql "$L" -c "SET ROLE loler_auth; SELECT count(*) FROM assets;"
     -- expect: permission denied
 
     -- 3. the public role holds no table privileges at all
-    psql "..." -c "SET ROLE loler_public; SELECT count(*) FROM assets;"
+    psql "$L" -c "SET ROLE loler_public; SELECT count(*) FROM assets;"
     -- expect: permission denied
 
     -- 4. THE VIEWS. A view runs as its OWNER unless security_invoker is set, so
     --    a view owned by postgres bypasses RLS completely. This is not
     --    hypothetical — it was a real leak in this schema (4 assets, 2
     --    inspections, including every public_token, readable with no tenant).
-    psql "..." -c "SET ROLE loler_app; SELECT count(*) FROM asset_public_visibility;"
+    psql "$L" -c "SET ROLE loler_app; SELECT count(*) FROM asset_public_visibility;"
     -- expect 0
-    psql "..." -c "SET ROLE loler_app; SELECT count(*) FROM inspection_certificate_state;"
+    psql "$L" -c "SET ROLE loler_app; SELECT count(*) FROM inspection_certificate_state;"
     -- expect 0
 
     -- 5. and no table may be left without RLS forced
-    psql "..." -c "SELECT count(*) FROM pg_class c JOIN pg_namespace s
+    psql "$L" -c "SELECT count(*) FROM pg_class c JOIN pg_namespace s
                      ON s.oid=c.relnamespace WHERE s.nspname='public'
                      AND c.relkind='r'
                      AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity);"
@@ -268,7 +328,10 @@ degradation, it is data loss.
 Set every variable from `.env.example` in the project's environment panel —
 never in a file in the repo. `APP_SECRET` is `openssl rand -hex 32`.
 
-    DATABASE_URL=postgresql://loler_connector:<generated>@db.<ref>.supabase.co:5432/postgres
+    # the POOLER string, not the direct one — see §1.1 for why
+    DATABASE_URL=postgresql://loler_connector.<project-ref>:<connector-password>@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require
+    # serverless: one connection per instance (Supabase's own guidance)
+    DB_POOL_MAX=1
     APP_SECRET=<openssl rand -hex 32>
     APP_ORIGIN=https://portal.larkinloler.com
     STORAGE_DRIVER=s3
@@ -322,7 +385,9 @@ are in place. Nine checks, exit 0 when clean.
 password.** Export `L` as the same database URL the app uses and it checks the
 database directly:
 
-    export L='postgresql://loler_connector:<pw>@db.<ref>.supabase.co:5432/postgres'
+    # the pooler string works here too, and it is the one that works from an
+    # IPv4-only network. Same username form as the app: loler_connector.<ref>
+    export L='postgresql://loler_connector.<project-ref>:<connector-password>@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require'
     scripts/verify-deploy.sh https://portal.larkinloler.com
 
 That section exists because of two leaks found in this project's own schema two

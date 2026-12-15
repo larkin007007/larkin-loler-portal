@@ -17,11 +17,50 @@ if (!process.env.DATABASE_URL) {
   throw new Error('DATABASE_URL is not set');
 }
 
+/**
+ * Pool sizing.
+ *
+ * On Vercel each serverless instance keeps its own pool, and the number of warm
+ * instances is not something you control. Supabase's own guidance is explicit:
+ * "Set the pool to 1 connection. The client is shared by every invocation on
+ * that warm instance, so this caps the instance, not the request."
+ *
+ * Locally a handful of connections is fine and faster. On a serverless host it
+ * is how you exhaust the pool — Supabase Free allows 60 direct connections and
+ * a few dozen warm instances at 10 each would blow through it.
+ *
+ * DB_POOL_MAX is read as a number and falls back to 10 for local development.
+ */
+const poolMax = Number(process.env.DB_POOL_MAX ?? '') || 10;
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  max: 10,
+  max: poolMax,
   idleTimeoutMillis: 30_000,
+  // Serverless runtimes freeze between requests, leaving pooled sockets stale.
+  // Without a connect timeout those surface as queries that hang until the
+  // function execution limit — see Supabase's CONNECT_TIMEOUT troubleshooting.
+  connectionTimeoutMillis: 10_000,
+  // A statement that never returns must not hold a connection for ever.
+  statement_timeout: 15_000,
+  query_timeout: 15_000,
 });
+
+/**
+ * A hosted Postgres closes idle connections; a pooled socket that was closed
+ * server-side throws on next use. Swallow the error rather than crashing the
+ * process — the pool replaces the connection on the next checkout.
+ */
+pool.on('error', (err) => {
+  if (kDebug(process.env)) {
+    // eslint-disable-next-line no-console
+    console.error('[db] idle client error:', err.message);
+  }
+});
+
+function kDebug(env: NodeJS.ProcessEnv): boolean {
+  return env.NODE_ENV !== 'production';
+}
 
 /** The identity a request is acting as. Comes from the verified session cookie. */
 export type TenantContext = {
