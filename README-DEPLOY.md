@@ -7,6 +7,24 @@ reasons behind each step are in the spec and are not repeated in full here.
 
 ---
 
+## The 10-minute version
+
+1. Supabase → new project, **region London**, note the **direct** connection
+   string (port 5432, not the 6543 pooler).
+2. SQL Editor → paste `db/roles.sql`. Then, from `psql`:
+   `psql "$DIRECT" -v ON_ERROR_STOP=1 -v connector_password="$(openssl rand -base64 24)" -f db/roles-set-password.sql`
+3. Apply `db/schema.sql` then migrations **002, 003, 004, 005** — in that order.
+4. Run the three proof queries in §1.4. Query 1 **must** return 0.
+5. Cloudflare → create the R2 bucket. It stays private.
+6. GitHub → get the code up (see §6).
+7. Vercel → import the repo, set the env vars from §3, deploy.
+8. DNS → the four records in §4.
+9. Run `scripts/verify-deploy.sh` against the live URL.
+
+Steps 1–4 are the ones that go wrong. Everything else is clicking.
+
+---
+
 ## 0. Before you touch anything
 
 ### 0.1 `www` and the apex
@@ -82,11 +100,13 @@ password is generated, not typed, and never stored in the repo:
     export PGUSER=postgres
     export PGPORT=5432
 
-    psql -d postgres -v ON_ERROR_STOP=1 -f db/roles.sql \
-         -v connector_password="$(openssl rand -base64 24)"
+    psql -d postgres -v ON_ERROR_STOP=1 -f db/roles.sql
 
-    # write the generated password down now — it is not recoverable
-    # from anywhere, and you need it for DATABASE_URL
+    # set the connector password — generate it, use it, and write it down.
+    # It is not recoverable from anywhere; if you lose it, run this again.
+    psql -d postgres -v ON_ERROR_STOP=1 \
+         -v connector_password="$(openssl rand -base64 24)" \
+         -f db/roles-set-password.sql
 
     psql -d postgres -v ON_ERROR_STOP=1 -f db/schema.sql
     psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/002-approval-and-visibility.sql
@@ -94,10 +114,11 @@ password is generated, not typed, and never stored in the repo:
     psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/004-public-status-path.sql
     psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/005-sequence-grants.sql
 
-`roles.sql` takes the password as a `-v` variable and sets it with `ALTER ROLE`.
-If you run it without the variable it prints
-`connector password: UNCHANGED` and leaves the existing credential alone, so
-re-running it cannot reset a working password to something guessable.
+`roles.sql` is pure SQL, so it can also be pasted into Supabase's SQL Editor.
+`db/roles-set-password.sql` is the one file that must go through `psql` — it
+needs the `-v connector_password=...` variable. Run it without the variable and
+it fails with a syntax error and exit code 3 rather than quietly changing
+nothing.
 
 Migration 005 is the one that grants sequence privileges. Without it, the first
 insert that uses a serial sequence fails with
@@ -199,6 +220,21 @@ Verify:
     dig +short portal.larkinloler.com
     dig +short TXT send.larkinloler.com
 
+Then run the full check:
+
+    scripts/verify-deploy.sh https://portal.larkinloler.com
+    # add LOLER_TEST_TOKEN=<a real asset token> to also check a live page
+
+It tests the things that fail quietly: that `/app` and `/portal` refuse an
+unauthenticated request, that an unknown token renders the dead-label page
+rather than an error, that the public page leaks none of
+certificate/examiner/signature/sign-in/defect, that `noindex` and `robots.txt`
+are in place. Nine checks, exit 0 when clean.
+
+It **cannot** check row-level security from outside — that needs a database
+login, so run the three SQL proofs in §1.4 by hand. They are the ones that
+matter.
+
 ---
 
 ## 5. After the trial
@@ -209,3 +245,47 @@ Verify:
 4. The other things on the critical path are not code: physical labels and NFC
    tags (days to weeks of lead time) and email authentication (SPF/DKIM/DMARC).
    Per Ch.21 those two, not the application, are what delay launches.
+
+---
+
+## 6. Getting the code to GitHub
+
+Vercel deploys from a GitHub repository, so this has to happen before step 7.
+
+**The database schema is a separate repository.** `loler/` holds `schema.sql`,
+the migrations and the role definitions; `loler_app/` holds the application.
+Both need to be on GitHub, because the first thing anyone does on a new
+environment is read the migration history.
+
+There are two ways to do this, and I can do the second one for you:
+
+**Option A — you push manually.** From a machine with `gh` authenticated:
+
+    cd loler && git remote add origin git@github.com:<you>/loler-db.git
+    git push -u origin main
+    cd ../loler_app && git remote add origin git@github.com:<you>/loler-portal.git
+    git push -u origin main
+
+**Option B — you connect the GitHub tab here.** Open this project's **GitHub**
+tab, click **Authorize GitHub App**, then under Repository Management pick or
+create a repository. Tell me when that is done and I will push both
+repositories with the full commit history.
+
+**One thing to know about the history.** `.env` *is* still in the git history —
+it was committed at `640708d` and untracked later, but untracking a file does
+not remove the earlier commit. I checked what it contains:
+
+    DATABASE_URL=postgresql://loler_connector:connector_local_dev_only@127.0.0.1:5432/loler
+    APP_SECRET=<32 hex chars generated in the sandbox>
+
+Neither value is usable outside this container: the database is bound to
+localhost and `pg_hba` is `trust` there, so that password guards nothing, and
+the `APP_SECRET` only ever signed sandbox URLs. A scan of the whole history for
+real credential patterns (`sk-`, `AKIA`, `ghp_`, `eyJ`, PEM blocks, and so on)
+found nothing else.
+
+So there is no action needed to make the repository public — but set a **fresh**
+`APP_SECRET` in Vercel regardless (`openssl rand -hex 32`), and never copy that
+`.env` into a deployment. If you would rather the history were scrubbed anyway,
+say so and I will rewrite it before the first push — rewriting after a push
+means force-pushing, which is worth avoiding.
