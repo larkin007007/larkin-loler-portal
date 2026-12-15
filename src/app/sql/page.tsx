@@ -151,6 +151,46 @@ export default function SqlPage() {
 
       <details style={{ margin: '20px 0', fontSize: 14 }}>
         <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+          Where am I? Check what has actually been applied before carrying on
+        </summary>
+        <p style={{ opacity: 0.8 }}>
+          If a run was interrupted — Supabase maintenance, a dropped
+          connection, a red error — do not guess. Card 2 is neither idempotent
+          nor wrapped in a transaction, so a half-finished run is possible and
+          re-running it would fail with <code>already exists</code>. Run this
+          read-only query first:
+        </p>
+        <p style={{ opacity: 0.8 }}>
+          <a href="/sql/0-state-check.sql" download>
+            <code>0-state-check.sql</code>
+          </a>{' '}
+          — or copy it directly:
+        </p>
+        <pre
+          style={{
+            background: 'rgba(128,128,128,0.15)',
+            padding: 12,
+            borderRadius: 8,
+            overflowX: 'auto',
+            fontSize: 12,
+          }}
+        >{`SELECT count(*) AS tables_of_13_present
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'public' AND c.relkind = 'r'
+   AND c.relname IN ('organisations','customers','sites','users','asset_models',
+                     'assets','inspections','documents','sds_products',
+                     'audit_events','label_prints','refresh_tokens',
+                     'access_requests');`}</pre>
+        <p style={{ opacity: 0.8 }}>
+          <strong>0</strong> → nothing applied, paste card 2 and press Run.{' '}
+          <strong>13</strong> → card 2 is done, move to card 3.{' '}
+          <strong>anything else</strong> → it stopped half-way; send me the
+          number.
+        </p>
+      </details>
+
+      <details style={{ margin: '20px 0', fontSize: 14 }}>
+        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
           Which button do I press in the SQL Editor?
         </summary>
         <p style={{ opacity: 0.8 }}>

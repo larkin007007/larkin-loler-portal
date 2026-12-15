@@ -20,6 +20,11 @@ rm -f "$OUT"/*.sql "$OUT"/loler-sql.zip
 cp "$SQL_SRC/db/roles.sql"  "$OUT/1-roles.sql"
 cp "$SQL_SRC/db/schema.sql" "$OUT/2-schema.sql"
 
+# Not a numbered card: a read-only diagnostic you can run at any point to see
+# what has actually been applied. Useful because card 2 is neither idempotent
+# nor transactional, so an interrupted run can leave a half-built schema.
+cp "$SQL_SRC/db/state-check.sql" "$OUT/0-state-check.sql"
+
 i=3
 for f in "$SQL_SRC"/db/migrations/00*.sql; do
   base="$(basename "$f")"          # e.g. 002-approval-and-visibility.sql
