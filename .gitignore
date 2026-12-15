@@ -1,3 +1,5 @@
 node_modules/
 .next/
 *.log
+# photo bytes — never in the repo (Ch.14 rule 1)
+/home/user/loler_uploads/

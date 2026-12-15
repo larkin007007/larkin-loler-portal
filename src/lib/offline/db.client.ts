@@ -1,0 +1,166 @@
+'use client';
+
+import Dexie, { type Table } from 'dexie';
+
+/**
+ * The offline store.
+ *
+ * Spec Ch.16: "Local store: IndexedDB (Dexie) holding draft examinations,
+ * queued photos and a reference cache of the day's assets."
+ *
+ * Everything in here lives on the device. Nothing in this file talks to the
+ * network, and nothing in it needs the network to work — which is the whole
+ * point: Ch.7 says "First paint must not depend on the network."
+ *
+ * Three rules from Ch.16 that shape the schema:
+ *
+ *   Identity    "Client-generated UUIDs for drafts and photos so the server can
+ *                deduplicate on retry. Never rely on a server-assigned ID
+ *                before sync."  -> clientUuid is the primary key, generated
+ *                here with crypto.randomUUID().
+ *
+ *   Survives    "The form must survive a phone call, a screen lock, a battery
+ *                death and an app switch. Autosave to local storage, restore on
+ *                open, no data questions."  -> every field change writes here
+ *                within a second (see useAutosave).
+ *
+ *   Order       "Sync the examination record first, then photos against its ID.
+ *                The record is small and matters more; photos are large and
+ *                slow."  -> photos carry a foreign key to the draft's clientUuid
+ *                and the sync loop refuses to send one before its parent.
+ */
+
+export type DraftStatus = 'editing' | 'ready' | 'syncing' | 'synced' | 'failed';
+
+export type DraftInspection = {
+  /** client-generated UUID — the id the server will deduplicate on */
+  clientUuid: string;
+
+  assetId: string;
+  assetTag: string;
+  description: string;
+
+  examinationType: string;
+  result: 'pass' | 'pass_defects' | 'fail' | '';
+
+  /** ISO timestamps. capturedAt is when the examiner finished, on the device. */
+  examinedAt: string;
+  nextDueAt: string;
+  capturedAt: string | null;
+
+  formData: Record<string, unknown>;
+
+  /**
+   * Ch.16 Conflict: "Last-write-wins is wrong for statutory records. Detect by
+   * version plus updated_at, then present both versions to the examiner."
+   */
+  deviceUpdatedAt: string;
+  serverVersion: string | null;
+
+  status: DraftStatus;
+  lastError: string | null;
+  attempts: number;
+
+  /** set once the server accepts it */
+  serverInspectionId: string | null;
+  /** the certificate state the server reports for it */
+  certificateState: string | null;
+};
+
+export type QueuedPhoto = {
+  /** client-generated UUID */
+  clientPhotoId: string;
+  /** parent draft */
+  draftClientUuid: string;
+
+  filename: string;
+  mimeType: string;
+  /** downscaled bytes — Ch.14: 2000px longest edge, ~300 KB */
+  blob: Blob;
+  bytes: number;
+
+  status: 'queued' | 'uploading' | 'uploaded' | 'failed';
+  /** bytes the server already holds, so a retry resumes rather than restarts */
+  bytesSent: number;
+  lastError: string | null;
+};
+
+/** A cached copy of the register so the form opens with no network. */
+export type CachedAsset = {
+  id: string;
+  assetTag: string;
+  description: string;
+  customerName: string;
+  status: string;
+  nextDueAt: string | null;
+  lastExaminedAt: string | null;
+  cachedAt: string;
+};
+
+/** One row per sync attempt — Ch.16 "Observability". */
+export type SyncLogEntry = {
+  id?: number;
+  at: string;
+  kind: 'inspection' | 'photo' | 'reconcile';
+  clientUuid: string;
+  outcome: 'ok' | 'duplicate' | 'failed';
+  detail: string;
+};
+
+class LolerOfflineDb extends Dexie {
+  drafts!: Table<DraftInspection, string>;
+  photos!: Table<QueuedPhoto, string>;
+  assets!: Table<CachedAsset, string>;
+  syncLog!: Table<SyncLogEntry, number>;
+
+  constructor() {
+    super('loler_offline');
+
+    // Dexie requires an explicit version history. v1 is the shape above.
+    this.version(1).stores({
+      drafts: 'clientUuid, status, assetId, deviceUpdatedAt',
+      photos: 'clientPhotoId, draftClientUuid, status',
+      assets: 'id, assetTag, status',
+      syncLog: '++id, at, kind, clientUuid',
+    });
+  }
+}
+
+let _db: LolerOfflineDb | null = null;
+
+/**
+ * The database handle. Dexie must only be constructed in the browser — this is
+ * imported from client components only, and the `'use client'` at the top keeps
+ * it out of the server bundle.
+ */
+export function offlineDb(): LolerOfflineDb {
+  if (typeof window === 'undefined') {
+    throw new Error('offlineDb() is browser-only');
+  }
+  if (!_db) _db = new LolerOfflineDb();
+  return _db;
+}
+
+/** A fresh id for a draft or a photo. Never a server-assigned id (Ch.16). */
+export function newClientUuid(): string {
+  const c = globalThis.crypto as Crypto | undefined;
+
+  if (c && typeof c.randomUUID === 'function') {
+    return c.randomUUID();
+  }
+
+  // Fallback for an older browser that has getRandomValues but not randomUUID.
+  const b = new Uint8Array(16);
+  if (c && typeof c.getRandomValues === 'function') {
+    c.getRandomValues(b);
+  } else {
+    // No crypto at all: a v4-shaped id from Math.random. This is an offline
+    // draft key, not a secret — the only property it needs is that two devices
+    // do not collide.
+    for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+  }
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const hex = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}

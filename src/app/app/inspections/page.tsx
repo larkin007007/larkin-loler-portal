@@ -48,6 +48,8 @@ export default async function InspectionsPage() {
 
   const nav = [
     { href: '/app', label: 'Asset register' },
+    { href: '/app/examine', label: 'Capture examination' },
+    { href: '/app/queue', label: 'Upload queue' },
     { href: '/app/inspections', label: 'Awaiting approval' },
     ...(admin ? [{ href: '/app/customers', label: 'Customers & users' }] : []),
   ];

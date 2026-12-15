@@ -1,0 +1,248 @@
+/* =========================================================
+   The public asset page — /a/{token}
+   Spec Ch.4: "public asset page. Zero shell. No header, no
+   footer, no cookie banner beyond analytics, no navigation.
+   A safety status card and nothing competitive."
+
+   Everything here is scoped under .pub so it cannot collide
+   with the app shell.
+   ========================================================= */
+
+.pub {
+  min-height: 100vh;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  /* someone is standing at a machine, holding a phone, possibly gloved */
+  padding: 0;
+}
+
+.pub-wrap {
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: var(--sp-4) var(--sp-4) var(--sp-10);
+}
+
+/* ---- 1. THE STATUS BANNER -------------------------------------------
+   Rank 1 in the hierarchy: "the entire purpose of the page".
+   One of four states, as a word + colour + icon. Ch.8: "Status text at
+   28px equivalent or larger. This is a sign, not a page."
+   Ch.5 motion contract: the public page MUST NOT animate.             */
+.pub-status {
+  border-radius: var(--r-lg);
+  border: var(--bw-2) solid transparent;
+  padding: var(--sp-6) var(--sp-5);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-4);
+  transition: none !important;
+  animation: none !important;
+}
+
+.pub-status .glyph {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  font-size: 26px;
+  line-height: 1;
+  font-weight: 700;
+}
+
+.pub-status .word {
+  font-size: var(--fs-xl);        /* 28px, the token contract minimum */
+  line-height: var(--lh-xl);
+  font-weight: var(--fw-bold);
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+
+.pub-status .sub {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: var(--fw-medium);
+  opacity: 0.92;
+}
+
+.pub-status.in_test {
+  background: var(--st-intest-bg);
+  border-color: var(--st-intest-border);
+  color: var(--st-intest-text);
+}
+.pub-status.due_soon {
+  background: var(--st-due-bg);
+  border-color: var(--st-due-border);
+  color: var(--st-due-text);
+}
+.pub-status.overdue {
+  background: var(--st-overdue-bg);
+  border-color: var(--st-overdue-border);
+  color: var(--st-overdue-text);
+}
+
+/* Out of service: "full-width, high contrast, with an explicit instruction
+   not to use the equipment." Spec: "Design must show the out-of-service
+   state as visually unavoidable." Black field, red rule, white text. */
+.pub-status.out_of_service {
+  background: var(--st-oos-bg);
+  border-color: var(--st-oos-border);
+  border-width: var(--bw-4);
+  color: var(--st-oos-text);
+  padding: var(--sp-8) var(--sp-5);
+}
+.pub-status.out_of_service .word {
+  font-size: var(--fs-2xl);
+  line-height: var(--lh-2xl);
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+}
+.pub-status.out_of_service .sub {
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
+  font-weight: var(--fw-bold);
+  opacity: 1;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* ---- 2. ASSET IDENTIFICATION ---------------------------------------- */
+.pub-ident {
+  margin-top: var(--sp-4);
+  padding: var(--sp-5);
+  background: var(--surface-raised);
+  border: var(--bw-1) solid var(--border);
+  border-radius: var(--r-lg);
+}
+.pub-ident .desc {
+  font-size: var(--fs-lg);
+  line-height: var(--lh-lg);
+  font-weight: var(--fw-bold);
+  margin: 0 0 var(--sp-3);
+}
+.pub-ident .tag {
+  font-family: var(--font-mono);
+  font-variant-numeric: var(--numeric);
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-bold);
+  letter-spacing: 0.02em;
+}
+.pub-ident dl {
+  margin: var(--sp-4) 0 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-sm);
+}
+.pub-ident dt { color: var(--text-muted); }
+.pub-ident dd {
+  margin: 0;
+  font-weight: var(--fw-medium);
+  font-variant-numeric: var(--numeric);
+}
+
+/* ---- 3. DATES -------------------------------------------------------- */
+.pub-dates {
+  margin-top: var(--sp-4);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-3);
+}
+.pub-dates .cell {
+  padding: var(--sp-4);
+  background: var(--surface-raised);
+  border: var(--bw-1) solid var(--border);
+  border-radius: var(--r-lg);
+}
+.pub-dates .k {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.pub-dates .v {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-lg);
+  line-height: var(--lh-lg);
+  font-weight: var(--fw-bold);
+  font-variant-numeric: var(--numeric);
+}
+
+/* ---- 4. OWNER -------------------------------------------------------- */
+.pub-owner {
+  margin-top: var(--sp-4);
+  padding: var(--sp-4) var(--sp-5);
+  background: var(--surface-sunken);
+  border-radius: var(--r-lg);
+  font-size: var(--fs-sm);
+}
+.pub-owner .k {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.pub-owner .v { margin-top: 4px; font-weight: var(--fw-medium); }
+
+/* ---- 5. REQUEST FULL RECORD ----------------------------------------- */
+.pub-request {
+  margin-top: var(--sp-6);
+  padding: var(--sp-5);
+  background: var(--surface-raised);
+  border: var(--bw-1) solid var(--border);
+  border-radius: var(--r-lg);
+}
+.pub-request h2 {
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
+  font-weight: var(--fw-bold);
+  margin: 0 0 var(--sp-2);
+}
+.pub-request p { margin: 0 0 var(--sp-4); }
+
+/* ---- dead token — NOT an inspection outcome -------------------------
+   Ch.8: "'This label is no longer active' — explicitly different from any
+   inspection outcome. A reissued label must never read as a failure."
+   So: the inactive palette from the token contract, a neutral glyph, and
+   no word that could be read as overdue / failed / out of service.      */
+.pub-dead {
+  margin: var(--sp-10) auto 0;
+  max-width: 480px;
+  text-align: center;
+  padding: var(--sp-8) var(--sp-5);
+  background: var(--st-inactive-bg);
+  border: var(--bw-1) solid var(--st-inactive-border);
+  border-radius: var(--r-lg);
+  color: var(--st-inactive-text);
+}
+.pub-dead .glyph {
+  font-size: 40px;
+  line-height: 1;
+  opacity: 0.55;
+  margin-bottom: var(--sp-4);
+}
+.pub-dead h1 {
+  font-size: var(--fs-lg);
+  line-height: var(--lh-lg);
+  font-weight: var(--fw-bold);
+  margin: 0 0 var(--sp-3);
+}
+.pub-dead p { margin: 0; font-size: var(--fs-sm); line-height: var(--lh-sm); }
+
+/* ---- footer: identity only, no links --------------------------------- */
+.pub-foot {
+  margin-top: auto;
+  padding: var(--sp-5) var(--sp-4);
+  text-align: center;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-muted);
+}
+
+@media (max-width: 380px) {
+  .pub-dates { grid-template-columns: 1fr; }
+}

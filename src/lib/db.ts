@@ -95,6 +95,36 @@ export async function withAuthRole<T>(
   }
 }
 
+/**
+ * The anonymous read surface.
+ *
+ * Runs as `loler_public`, a role that holds NO privilege on any table. The
+ * only thing it may do is EXECUTE the two SECURITY DEFINER functions from
+ * migration 004, each of which returns a fixed column list. There is no
+ * `app.organisation_id` to set here and nothing that could take one: an
+ * anonymous visitor is not in a tenant and must never be.
+ *
+ * Spec Ch.13: "One asset, resolved by public_token only. Read the status
+ * summary. Nothing else, ever."
+ */
+export async function withPublicRole<T>(
+  fn: (client: PoolClient) => Promise<T>
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL ROLE loler_public');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export async function closePool(): Promise<void> {
   await pool.end();
 }
