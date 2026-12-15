@@ -148,6 +148,31 @@ export default function SqlPage() {
         revokes Supabase&apos;s default grants and must run last.
       </p>
 
+      <details style={{ margin: '20px 0', fontSize: 14 }}>
+        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+          Which button do I press in the SQL Editor?
+        </summary>
+        <p style={{ opacity: 0.8 }}>
+          You do not need to press <em>Save</em>. The orange dot on the query
+          tab only means &ldquo;unsaved edits&rdquo; — it has no effect on the
+          database. To move on, press the <strong>+</strong> beside the tab for
+          a new blank query, paste the next card, and press the green{' '}
+          <strong>Run</strong>.
+        </p>
+        <a href="/sql/annotated.png" target="_blank" rel="noreferrer">
+          <img
+            src="/sql/annotated.png"
+            alt="The Supabase SQL Editor with the query tab, the + button, the Run button and the results line marked 1 to 4."
+            style={{
+              width: '100%',
+              borderRadius: 8,
+              border: '1px solid rgba(128,128,128,0.35)',
+              marginTop: 8,
+            }}
+          />
+        </a>
+      </details>
+
       <p
         style={{
           background: 'var(--surface-inverse, #1a1a1a)',
