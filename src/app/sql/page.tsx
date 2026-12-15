@@ -1,0 +1,343 @@
+'use client';
+
+import { useState } from 'react';
+
+/**
+ * Temporary download page for the deployment SQL.
+ *
+ * The eight files live in the `loler` repo, not in this one, and they are meant
+ * to be pasted into Supabase's SQL Editor one at a time. This page exists so
+ * they can be reached without a git clone: numbered names, in run order, with
+ * a one-click copy for each.
+ *
+ * Not linked from anywhere. Remove this route once the deployment is done
+ * (or leave it — it contains no data, only schema DDL).
+ */
+
+type SqlFile = {
+  n: number;
+  file: string;
+  original: string;
+  lines: number;
+  title: string;
+  what: string;
+  fails: string;
+};
+
+const FILES: SqlFile[] = [
+  {
+    n: 1,
+    file: '1-roles.sql',
+    original: 'db/roles.sql',
+    lines: 180,
+    title: 'Roles',
+    what:
+      'Creates the four database roles: loler_connector (the only login), loler_app (RLS-subject), loler_auth (pre-auth only) and loler_public. Also grants membership and sets NOLOGIN/NOINHERIT.',
+    fails:
+      'If the roles already exist and were made by a different role, this stops with a message naming the GRANT that fixes it. Re-running as the same role is silent and safe.',
+  },
+  {
+    n: 2,
+    file: '2-schema.sql',
+    original: 'db/schema.sql',
+    lines: 378,
+    title: 'Schema',
+    what:
+      'The 13 tables, the helper functions (current_org, is_staff, current_customer), the append-only triggers, and row-level security ENABLEd and FORCEd on every table.',
+    fails: 'Nothing expected. Run it once.',
+  },
+  {
+    n: 3,
+    file: '3-002-approval-and-visibility.sql',
+    original: 'db/migrations/002-approval-and-visibility.sql',
+    lines: 149,
+    title: '002 — Approval and visibility',
+    what:
+      'inspection_reviews, the inspection_certificate_state view, guard_public_visibility(), asset_public_visibility view, web_sessions.',
+    fails:
+      'Needs step 2 done first — it alters the assets and inspections tables.',
+  },
+  {
+    n: 4,
+    file: '4-003-auth-lookup-policy.sql',
+    original: 'db/migrations/003-auth-lookup-policy.sql',
+    lines: 66,
+    title: '003 — Login lookup policy',
+    what:
+      'One policy on users, scoped TO loler_auth, so "find the user by email before we know who they are" works without opening the tenant tables.',
+    fails: 'Needs step 2 done first (the users table).',
+  },
+  {
+    n: 5,
+    file: '5-004-public-status-path.sql',
+    original: 'db/migrations/004-public-status-path.sql',
+    lines: 384,
+    title: '004 — Public QR status path',
+    what:
+      'The loler_public role, public_asset_status() and public_request_record() (SECURITY DEFINER, returning seven columns and nothing else), upload_sessions, sync_events. Ends with assertions.',
+    fails:
+      'Can stop with "public_asset_status() is owned by X, which is neither superuser nor has BYPASSRLS". That means the function would silently return zero rows for every token. The error prints the ALTER FUNCTION ... OWNER TO postgres fix. Supabase should not hit this — postgres has BYPASSRLS there.',
+  },
+  {
+    n: 6,
+    file: '6-005-sequence-grants.sql',
+    original: 'db/migrations/005-sequence-grants.sql',
+    lines: 39,
+    title: '005 — Sequence grants',
+    what:
+      'USAGE, SELECT on every sequence plus ALTER DEFAULT PRIVILEGES, so future sequences are covered too.',
+    fails:
+      'Skip this and the first insert that uses a serial sequence fails with "permission denied for sequence" — a real 42501 this project hit.',
+  },
+  {
+    n: 7,
+    file: '7-006-view-invoker-and-unprotected-tables.sql',
+    original: 'db/migrations/006-view-invoker-and-unprotected-tables.sql',
+    lines: 204,
+    title: '006 — Close the view leak',
+    what:
+      'Sets security_invoker = true on both views (a view runs as its owner unless told otherwise, so a view owned by postgres bypasses RLS completely), force-RLSs organisations, web_sessions, refresh_tokens, and creates the missing login_attempts table.',
+    fails:
+      'This is the migration that closes a real cross-tenant leak — 4 assets including every public_token were readable with no tenant context before it. If it raises "table(s) in public still have RLS off or unforced", step 5 did not fully apply.',
+  },
+  {
+    n: 8,
+    file: '8-007-supabase-pooler-compatibility.sql',
+    original: 'db/migrations/007-supabase-pooler-compatibility.sql',
+    lines: 126,
+    title: '007 — Supabase pooler compatibility',
+    what:
+      'Grants CONNECT to loler_connector, and revokes Supabase\'s default broad grants from anon and authenticated on every table, view, sequence and function in public. Without it, anon can EXECUTE public_asset_status() — which reads through RLS by design.',
+    fails: 'Must run last.',
+  },
+];
+
+const PASSWORD_STEP = `ALTER ROLE loler_connector PASSWORD '<paste-your-generated-hex-here>';`;
+
+export default function SqlPage() {
+  const [copied, setCopied] = useState<string | null>(null);
+
+  async function copy(file: string) {
+    try {
+      const res = await fetch(`/sql/${file}`);
+      const text = await res.text();
+      await navigator.clipboard.writeText(text);
+      setCopied(file);
+      setTimeout(() => setCopied((c) => (c === file ? null : c)), 2500);
+    } catch {
+      // clipboard blocked — the download link next to it still works
+      setCopied(null);
+    }
+  }
+
+  return (
+    <main
+      style={{
+        maxWidth: 900,
+        margin: '0 auto',
+        padding: '48px 20px 80px',
+        fontSize: 15,
+        lineHeight: 1.6,
+      }}
+    >
+      <h1 style={{ fontSize: 28, marginBottom: 8 }}>Deployment SQL</h1>
+      <p style={{ opacity: 0.75, marginTop: 0 }}>
+        Eight files. Paste them into the Supabase SQL Editor{' '}
+        <strong>one at a time, in this order</strong>. Each file is a separate
+        query. Order matters: 002 alters tables that 2-schema creates, 007
+        revokes Supabase&apos;s default grants and must run last.
+      </p>
+
+      <p
+        style={{
+          background: 'var(--surface-inverse, #1a1a1a)',
+          color: 'var(--text-inverse, #fff)',
+          padding: '12px 16px',
+          borderRadius: 8,
+          fontSize: 14,
+        }}
+      >
+        Set the connector password once, after step 1. Generate it with{' '}
+        <code style={{ fontFamily: 'monospace' }}>openssl rand -hex 24</code> —
+        use hex, not base64 (base64 has <code>+</code>, <code>/</code> and{' '}
+        <code>=</code>, which break <code>postgresql://</code> URLs).
+      </p>
+
+      <div
+        style={{
+          display: 'flex',
+          gap: 12,
+          alignItems: 'center',
+          margin: '24px 0',
+          flexWrap: 'wrap',
+        }}
+      >
+        <a
+          href="/sql/loler-sql.zip"
+          download
+          style={{
+            background: 'var(--accent, #0a5)',
+            color: '#fff',
+            padding: '10px 18px',
+            borderRadius: 8,
+            textDecoration: 'none',
+            fontWeight: 600,
+          }}
+        >
+          Download all 8 as a zip
+        </a>
+        <span style={{ opacity: 0.7, fontSize: 14 }}>
+          or copy each one below
+        </span>
+      </div>
+
+      {FILES.map((f) => (
+        <section
+          key={f.file}
+          style={{
+            border: '1px solid rgba(128,128,128,0.3)',
+            borderRadius: 10,
+            padding: 18,
+            marginBottom: 14,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'baseline',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span
+              style={{
+                display: 'inline-grid',
+                placeItems: 'center',
+                width: 28,
+                height: 28,
+                borderRadius: 14,
+                background: 'var(--accent, #0a5)',
+                color: '#fff',
+                fontWeight: 700,
+                fontSize: 14,
+                flexShrink: 0,
+              }}
+            >
+              {f.n}
+            </span>
+            <strong style={{ fontSize: 17 }}>{f.title}</strong>
+            <span style={{ opacity: 0.6, fontSize: 13 }}>
+              {f.lines} lines
+            </span>
+            <code style={{ opacity: 0.6, fontSize: 12 }}>{f.original}</code>
+          </div>
+
+          <p style={{ margin: '10px 0 6px' }}>{f.what}</p>
+          <p style={{ margin: '0 0 14px', fontSize: 14, opacity: 0.8 }}>
+            <strong>Watch for:</strong> {f.fails}
+          </p>
+
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button
+              onClick={() => copy(f.file)}
+              style={{
+                cursor: 'pointer',
+                padding: '8px 16px',
+                borderRadius: 8,
+                border: '1px solid rgba(128,128,128,0.4)',
+                background: copied === f.file ? '#0a5' : 'transparent',
+                color: copied === f.file ? '#fff' : 'inherit',
+                fontWeight: 600,
+                fontSize: 14,
+              }}
+            >
+              {copied === f.file ? 'Copied' : 'Copy to clipboard'}
+            </button>
+            <a
+              href={`/sql/${f.file}`}
+              download
+              style={{
+                padding: '8px 16px',
+                borderRadius: 8,
+                border: '1px solid rgba(128,128,128,0.4)',
+                textDecoration: 'none',
+                fontSize: 14,
+              }}
+            >
+              Download {f.file}
+            </a>
+          </div>
+        </section>
+      ))}
+
+      <section
+        style={{
+          border: '1px solid rgba(128,128,128,0.3)',
+          borderRadius: 10,
+          padding: 18,
+          marginTop: 28,
+        }}
+      >
+        <strong style={{ fontSize: 17 }}>After step 1 — set the password</strong>
+        <p style={{ margin: '10px 0' }}>
+          The SQL Editor cannot generate a secret for you, so this one line is
+          the only thing you run by hand. Replace the placeholder with your
+          generated hex and run it as a new query:
+        </p>
+        <pre
+          style={{
+            background: 'rgba(128,128,128,0.15)',
+            padding: 12,
+            borderRadius: 8,
+            overflowX: 'auto',
+            fontSize: 13,
+          }}
+        >
+          {PASSWORD_STEP}
+        </pre>
+        <p style={{ opacity: 0.75, fontSize: 14 }}>
+          Write it down — it is not recoverable. If you lose it, run the same
+          line again with a new one.
+        </p>
+      </section>
+
+      <section
+        style={{
+          border: '1px solid rgba(128,128,128,0.3)',
+          borderRadius: 10,
+          padding: 18,
+          marginTop: 14,
+        }}
+      >
+        <strong style={{ fontSize: 17 }}>
+          Then prove it — 4 checks, don&apos;t skip
+        </strong>
+        <pre
+          style={{
+            background: 'rgba(128,128,128,0.15)',
+            padding: 12,
+            borderRadius: 8,
+            overflowX: 'auto',
+            fontSize: 13,
+            marginTop: 10,
+          }}
+        >{`SET ROLE loler_app;
+SELECT count(*) FROM assets;
+-- MUST be 0. If it is not, you are bypassing RLS — stop.
+
+SET ROLE loler_app;
+SELECT count(*) FROM asset_public_visibility;
+-- MUST be 0. This one WAS a real leak.
+
+SET ROLE loler_public;
+SELECT count(*) FROM assets;
+-- MUST say: permission denied
+
+SELECT count(*) FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
+ WHERE s.nspname = 'public' AND c.relkind = 'r'
+   AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity);
+-- MUST be 0`}</pre>
+      </section>
+    </main>
+  );
+}

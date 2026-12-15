@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Copy the deployment SQL out of the `loler` repo into public/sql/ so it can be
+# downloaded over HTTP.
+#
+# The SQL lives in a separate repo (that repo is the database; this one is the
+# app). Supabase's SQL Editor needs the files pasted in, and the sandbox
+# filesystem is not reachable from a browser, so they are mirrored here with
+# numbered names in run order.
+#
+# Run after editing anything in loler/db/.
+set -euo pipefail
+
+SQL_SRC="${SQL_SRC:-/home/user/loler}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT="$HERE/public/sql"
+
+mkdir -p "$OUT"
+rm -f "$OUT"/*.sql "$OUT"/loler-sql.zip
+
+cp "$SQL_SRC/db/roles.sql"  "$OUT/1-roles.sql"
+cp "$SQL_SRC/db/schema.sql" "$OUT/2-schema.sql"
+
+i=3
+for f in "$SQL_SRC"/db/migrations/00*.sql; do
+  base="$(basename "$f")"          # e.g. 002-approval-and-visibility.sql
+  cp "$f" "$OUT/${i}-${base}"
+  i=$((i + 1))
+done
+
+# zip, one entry per file, no directory nesting
+( cd "$OUT" && python3 - <<'PY'
+import glob, zipfile
+with zipfile.ZipFile('loler-sql.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+    for f in sorted(glob.glob('*.sql')):
+        z.write(f, f)
+PY
+)
+
+echo "synced into $OUT:"
+ls -1 "$OUT" | sed 's/^/  /'

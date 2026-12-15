@@ -16,3 +16,8 @@ next-env.d.ts
 
 # build artifacts
 tsconfig.tsbuildinfo
+
+# The deployment SQL mirrored from the loler repo (tools/sync-sql.sh regenerates it).
+# Kept out of git so the two repos cannot drift apart silently — `loler/db/` is
+# the source of truth.
+public/sql/
