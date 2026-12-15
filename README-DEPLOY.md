@@ -171,8 +171,16 @@ What to use, by context:
 | Migrations, `pg_dump`, restore | direct connection | 5432 |
 
 The pooler host is **not** derivable from the region — a region can have several
-pooler clusters. Copy the host from the Connect dialog; for this project it is
-`aws-0-eu-west-2.pooler.supabase.com`.
+pooler clusters, and this is not a theoretical caveat: for `eu-west-2` both of
+these resolve to different load balancers,
+
+    aws-0-eu-west-2.pooler.supabase.com -> pool-tcp-eu-west-2-...elb.eu-west-2.amazonaws.com
+    aws-1-eu-west-2.pooler.supabase.com -> pool-tcp-euw21-...elb.eu-west-2.amazonaws.com
+
+and `aws-2` / `aws-3` do not exist. So the index is a property of your project,
+not of your region. **Copy the host from the Connect dialog** — do not compose
+it. For this project it is `aws-0-eu-west-2.pooler.supabase.com`; verify against
+what the dialog shows before you paste it into Vercel.
 
 A custom role works through the pooler. Supabase's docs: "If you connect as a
 custom role through the shared pooler, the username is `[ROLE].[PROJECT-REF]`."
