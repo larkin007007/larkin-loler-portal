@@ -1,0 +1,94 @@
+/* =========================================================
+   LOLER Portal — design-token contract v0.1
+   Semantic names only. White-label tenants override VALUES
+   in a [data-tenant] block; no component code changes.
+   Brand values below are PLACEHOLDERS until Larkin identity
+   is supplied. Status values are FIXED (do not tenant-override).
+   ========================================================= */
+:root {
+  /* ---- Colour · semantic (tenant-overridable) ---- */
+  --surface:          oklch(0.985 0.003 250);
+  --surface-raised:   #ffffff;
+  --surface-sunken:   oklch(0.955 0.005 250);
+  --surface-inverse:  oklch(0.22 0.02 255);
+  --border:           oklch(0.86 0.008 250);
+  --border-strong:    oklch(0.55 0.01 250);
+  --text:             oklch(0.2 0.02 255);
+  --text-muted:       oklch(0.45 0.015 255);   /* 7.4:1 on surface */
+  --text-inverse:     #ffffff;
+  --accent:           oklch(0.42 0.12 255);     /* placeholder Larkin blue */
+  --accent-hover:     oklch(0.36 0.12 255);
+  --accent-text:      #ffffff;
+  --danger:           oklch(0.5 0.19 27);
+  --warning:          oklch(0.62 0.15 70);
+  --success:          oklch(0.5 0.12 150);
+  --focus:            oklch(0.55 0.2 255);
+
+  /* ---- Colour · status (PLATFORM-FIXED, never re-picked) ----
+     Each = bg / border / text + word + icon. Never colour alone. */
+  --st-intest-bg:     oklch(0.95 0.05 150);
+  --st-intest-border: oklch(0.5 0.12 150);
+  --st-intest-text:   oklch(0.32 0.09 150);
+  --st-intest-solid:  oklch(0.45 0.12 150);
+
+  --st-due-bg:        oklch(0.96 0.07 85);
+  --st-due-border:    oklch(0.68 0.15 75);
+  --st-due-text:      oklch(0.38 0.09 65);
+  --st-due-solid:     oklch(0.78 0.15 80);   /* use with dark text */
+
+  --st-overdue-bg:    oklch(0.95 0.04 40);
+  --st-overdue-border:oklch(0.55 0.18 35);
+  --st-overdue-text:  oklch(0.4 0.15 35);
+  --st-overdue-solid: oklch(0.52 0.19 35);
+
+  --st-oos-bg:        oklch(0.2 0.02 20);    /* out of service: black + red */
+  --st-oos-border:    oklch(0.55 0.22 27);
+  --st-oos-text:      #ffffff;
+  --st-oos-solid:     oklch(0.5 0.21 27);
+
+  --st-inactive-bg:   oklch(0.95 0.005 250); /* dead token — NOT an outcome */
+  --st-inactive-border: oklch(0.7 0.01 250);
+  --st-inactive-text: oklch(0.35 0.01 250);
+
+  /* ---- Type ---- one family + mono, tabular figures for data */
+  --font-sans: "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --fs-xs: 12px;  --lh-xs: 16px;
+  --fs-sm: 14px;  --lh-sm: 20px;
+  --fs-md: 16px;  --lh-md: 24px;
+  --fs-lg: 20px;  --lh-lg: 28px;
+  --fs-xl: 28px;  --lh-xl: 34px;   /* public status min */
+  --fs-2xl: 40px; --lh-2xl: 44px;
+  --fw-regular: 400; --fw-medium: 500; --fw-bold: 700;
+  --numeric: tabular-nums;          /* font-variant-numeric on all dates/IDs */
+
+  /* ---- Spacing · 4px base ---- */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;
+  --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px; --sp-12: 48px;
+
+  /* ---- Radii / borders / shadows · 3 steps max ---- */
+  --r-sm: 4px; --r-md: 8px; --r-lg: 14px;
+  --bw-1: 1px; --bw-2: 2px; --bw-4: 4px;
+  --sh-1: 0 1px 2px oklch(0.2 0.02 255 / .08);
+  --sh-2: 0 4px 12px oklch(0.2 0.02 255 / .10);
+  --sh-3: 0 12px 32px oklch(0.2 0.02 255 / .18);
+
+  /* ---- Density ---- */
+  --row-h: 56px; --cell-px: var(--sp-4);           /* comfortable (customer) */
+  --target-min: 44px; --target-field: 56px;        /* examiner: 48 / 56 */
+
+  /* ---- Motion ----
+     MUST NOT animate: status pill/banner changes, public page,
+     sign & issue result, any number/date. */
+  --dur-fast: 120ms; --dur-base: 200ms;
+  --ease: cubic-bezier(.2,.0,.0,1);
+}
+[data-density="compact"] { --row-h: 36px; --cell-px: var(--sp-3); }
+@media (prefers-reduced-motion: reduce) { :root { --dur-fast: 0ms; --dur-base: 0ms; } }
+
+/* Example tenant override — values only */
+[data-tenant="demo-tenant"] {
+  --accent: oklch(0.45 0.13 165);
+  --accent-hover: oklch(0.38 0.13 165);
+  --focus: oklch(0.55 0.16 165);
+}
