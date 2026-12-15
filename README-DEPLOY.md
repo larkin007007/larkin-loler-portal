@@ -209,26 +209,119 @@ instance, not the request." Locally the default is 10.
 ### 1.2 The thing that will silently break everything
 
 The connection string Supabase gives you is for the `postgres` role.
-**`postgres` is a superuser, and a superuser bypasses row-level security
-entirely.**
+**`postgres` bypasses row-level security — it is not a true superuser, but
+Supabase grants it proxy `BYPASSRLS` via the `supautils` extension, and that is
+all it takes.**
 
 If you deploy with that string, every tenant-isolation policy in `db/schema.sql`
 becomes decoration. It will not error. It will not log. The application will
 work perfectly and serve customer A's assets to customer B on request. The
 entire defence in the spec — "one forgotten clause in one new endpoint is a
-cross-tenant data leak" — is what the RLS policies exist to catch, and a
-superuser makes them unenforceable.
+cross-tenant data leak" — is what the RLS policies exist to catch, and a role
+that bypasses RLS makes them unenforceable.
 
 So: run `db/roles.sql` on the new instance and connect as `loler_connector`.
 
+#### `postgres` is not a superuser, and that changes the SQL you can run
+
+Confirmed on a real hosted project: on **every** plan (Free, Pro, Team,
+Enterprise) `postgres` is an *admin role*, not a true superuser. Upgrading does
+not change this — only self-hosting does. What it does and does not have:
+
+| capability | on Supabase |
+|---|---|
+| `BYPASSRLS`, bypass RLS, manage roles/schemas/permissions | **yes** |
+| create extensions, publications, event triggers (via `supautils`) | yes |
+| `ALTER ROLE ... NOSUPERUSER` / `NOBYPASSRLS` | **no** — superuser-only |
+| `COPY ... FROM PROGRAM`, altering `auth`/`storage` internals | **no** |
+
+Two consequences for the files in `db/`, both already fixed and verified:
+
+1. **`ALTER ROLE ... NOSUPERUSER` fails** with
+   `permission denied to alter role` — even on a role you just created
+   yourself. So those attributes are set inside the `CREATE ROLE` statements,
+   which a non-superuser *can* do, and never altered afterwards. Migration 004
+   asserts the attributes really took, so a role that somehow carries
+   `BYPASSRLS` is caught rather than assumed.
+
+2. **`GRANT <new role> TO loler_connector` fails** with
+   `permission denied to grant role`, because Postgres 16+ no longer gives a
+   `CREATEROLE` role ADMIN OPTION on the roles it creates. Both `roles.sql` and
+   migration 004 now issue `SET createrole_self_grant = 'set,inherit'`
+   **before** the `CREATE ROLE` statements. Two details that matter and that
+   were measured, not assumed:
+   - it must be a **session-level** `SET`, not `SET LOCAL` — there is no
+     enclosing transaction here (psql and the SQL Editor run each statement in
+     its own implicit transaction), so `SET LOCAL` evaporates immediately and
+     the later `GRANT` still fails;
+   - it must come **before** `CREATE ROLE` — it applies at creation time, not
+     at grant time.
+
+   On a self-hosted cluster where the executing role *is* a superuser, the
+   `SET` is accepted and has no effect, so this is safe either way.
+
+3. **A third trap, which fails silently.** `public_asset_status()` is
+   `SECURITY DEFINER`, so it runs as its owner (whoever ran the migration). Every
+   table is RLS-**FORCE**d, and `FORCE` applies to the table owner too — so the
+   function can only read a row if its owner is superuser **or** holds
+   `BYPASSRLS`. `postgres` does, so this works on Supabase. But if it ever did
+   not, the symptom would be invisible: every token returns zero rows and the
+   public QR page says "not found" for real assets. Migration 004 therefore
+   `RAISE EXCEPTION`s if the function's owner can't see through RLS. If you hit
+   that error the fix it prints is:
+
+       ALTER FUNCTION public_asset_status(text)  OWNER TO postgres;
+       ALTER FUNCTION public_request_record(text) OWNER TO postgres;
+
 ### 1.3 Apply the schema and the roles, in this order
 
-From a machine with `psql`, against the **direct** connection string. The
-password is generated, not typed, and never stored in the repo:
+Two ways to do this. **Option A needs no software installed** — you already have
+the Supabase dashboard open. Option B is for a machine with `psql`.
 
-    export PGPASSWORD='<the postgres password from the dashboard>'
-    export PGHOST=db.<project-ref>.supabase.co
-    export PGUSER=postgres
+#### Option A — the SQL Editor (no install, works from any network)
+
+The SQL Editor runs as `postgres`, which is exactly the role these files now
+expect, so every one of them can be pasted in.
+
+1. In the dashboard, left sidebar → **SQL Editor** → **New query**.
+2. For each file **in this order**, copy its whole contents into a fresh query
+   and press **Run**:
+
+       db/roles.sql
+       db/schema.sql
+       db/migrations/002-approval-and-visibility.sql
+       db/migrations/003-auth-lookup-policy.sql
+       db/migrations/004-public-status-path.sql
+       db/migrations/005-sequence-grants.sql
+       db/migrations/006-view-invoker-and-unprotected-tables.sql
+       db/migrations/007-supabase-pooler-compatibility.sql
+
+   One file per query. Order matters — 002 alters tables that `schema.sql`
+   creates, 006 fixes things 004 added, 007 revokes Supabase's default grants.
+
+3. **The connector password is the one step the SQL Editor cannot do**, because
+   it needs a value you choose. Run this in a new query, replacing the two
+   placeholders — generate the password with
+   `openssl rand -hex 24` (or any 48-hex-character string) and write it down:
+
+       ALTER ROLE loler_connector PASSWORD '<paste-your-generated-hex-here>';
+
+   Run it any time after `roles.sql`. If you lose the password, just run it
+   again with a new one — that is the whole recovery procedure.
+
+**Use hex, not base64.** A base64 password contains `+`, `/` and `=`, and those
+are not safe unescaped in a `postgresql://` URL. Measured: raw `ab+cd/ef=gh`
+makes the driver throw `Invalid URL`, and even percent-encoded it is a tax you
+will pay again every time you paste the string somewhere new.
+
+#### Option B — psql
+
+The password here is the **`postgres`** password, from
+**Project Settings → Database → Connection string**, not the connector's.
+
+    export PGPASSWORD='<postgres password>'
+    export PGHOST=aws-0-eu-west-2.pooler.supabase.com   # NOT db.<ref>.supabase.co
+    export PGUSER=postgres.<project-ref>
     export PGPORT=5432
 
     psql -d postgres -v ON_ERROR_STOP=1 -f db/roles.sql
@@ -247,11 +340,19 @@ password is generated, not typed, and never stored in the repo:
     psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/006-view-invoker-and-unprotected-tables.sql
     psql -d postgres -v ON_ERROR_STOP=1 -f db/migrations/007-supabase-pooler-compatibility.sql
 
-`roles.sql` is pure SQL, so it can also be pasted into Supabase's SQL Editor.
+Why the **pooler** host and the dot-qualified `postgres.<project-ref>` user
+here, when 1.1's connection table says the direct host is fine for a laptop?
+Because the direct host `db.<ref>.supabase.co` resolves to an **AAAA record
+only** on Free and Pro — there is no `A` record — so it is unreachable from any
+IPv4-only network, which includes most office and corporate connections. The
+pooler is IPv4 and needs the tenant in the username. Both paths hit the same
+database; the pooler is simply the one that works everywhere.
+
 `db/roles-set-password.sql` is the one file that must go through `psql` — it
 needs the `-v connector_password=...` variable. Run it without the variable and
 it fails with a syntax error and exit code 3 rather than quietly changing
-nothing.
+nothing. Every other file is pure SQL, on purpose, so it survives a web editor
+(psql meta-commands like `\if` are not SQL and the SQL Editor rejects them).
 
 Migration 005 is the one that grants sequence privileges. Without it, the first
 insert that uses a serial sequence fails with
