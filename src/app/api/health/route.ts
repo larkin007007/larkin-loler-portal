@@ -12,7 +12,13 @@ import { NextResponse } from 'next/server';
  * It reveals nothing: no host, no user, no password, no version. Only whether
  * the connection works and, if not, which class of failure it is.
  *
- * GET /api/health -> { ok, db, reason? }
+ * It also reports whether file storage is durable, because that is the other
+ * silent failure: a deployment whose object store is the local driver writes
+ * certificates to an ephemeral filesystem, so a certificate can be issued and
+ * then be unproducible. `storage` says whether that is the case *without*
+ * needing to log in and press Approve.
+ *
+ * GET /api/health -> { ok, db, reason?, storage, can_issue_certificates }
  */
 export const dynamic = 'force-dynamic';
 
@@ -64,8 +70,27 @@ export async function GET() {
   }
 
   const ok = reason === undefined;
+
+  // Storage durability. Two facts, neither sensitive: which driver is in use,
+  // and whether a certificate could actually be issued on this deployment.
+  // A deployment can be healthy (db reachable) and still be unable to issue,
+  // so this is reported separately rather than folded into `ok`.
+  let storage = 'unknown';
+  let canIssue = false;
+  try {
+    const { storageIsEphemeral, certificateStorageIsDurable } = await import(
+      '@/lib/storage'
+    );
+    storage = storageIsEphemeral() ? 'local' : 's3';
+    canIssue = certificateStorageIsDurable();
+  } catch {
+    storage = 'unknown';
+  }
+
   return NextResponse.json(
-    ok ? { ok: true, db: 'reachable' } : { ok: false, db: 'unreachable', reason },
+    ok
+      ? { ok: true, db: 'reachable', storage, can_issue_certificates: canIssue }
+      : { ok: false, db: 'unreachable', reason, storage, can_issue_certificates: canIssue },
     { status: ok ? 200 : 503, headers: { 'cache-control': 'no-store' } }
   );
 }
