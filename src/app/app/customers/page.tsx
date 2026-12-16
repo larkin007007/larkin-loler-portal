@@ -1,7 +1,9 @@
 import { Shell } from '@/components/Shell';
 import { requireAdmin, tenantOf } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
+import { staffNav } from '@/lib/nav';
 import { setPublicVisibility } from './actions';
+import { CreateCustomerForm, CreateSiteForm } from './forms';
 
 type Row = {
   id: string;
@@ -11,6 +13,7 @@ type Row = {
   effective_visibility: string;
   assets: number;
   users: number;
+  sites: number;
 };
 
 export default async function CustomersPage() {
@@ -22,8 +25,9 @@ export default async function CustomersPage() {
               cu.public_visibility_override,
               coalesce(cu.public_visibility_override, o.public_visibility_default)
                 AS effective_visibility,
-              (SELECT count(*)::int FROM assets a WHERE a.customer_id = cu.id) AS assets,
-              (SELECT count(*)::int FROM users u WHERE u.customer_id = cu.id) AS users
+              (SELECT count(*)::int FROM assets a WHERE a.customer_id = cu.id AND a.deleted_at IS NULL) AS assets,
+              (SELECT count(*)::int FROM users u WHERE u.customer_id = cu.id) AS users,
+              (SELECT count(*)::int FROM sites s WHERE s.customer_id = cu.id) AS sites
          FROM customers cu
          JOIN organisations o ON o.id = cu.organisation_id
         ORDER BY cu.name`
@@ -31,14 +35,8 @@ export default async function CustomersPage() {
     return rows as Row[];
   });
 
-  const nav = [
-    { href: '/app', label: 'Asset register' },
-    { href: '/app/inspections', label: 'Awaiting approval' },
-    { href: '/app/customers', label: 'Customers & users' },
-  ];
-
   return (
-    <Shell nav={nav} title="Customers & users" scope="admin">
+    <Shell nav={staffNav(user)} title="Customers" scope="admin">
       <h1 style={{ fontSize: 26, fontWeight: 700, margin: '0 0 6px' }}>
         Customers
       </h1>
@@ -48,11 +46,18 @@ export default async function CustomersPage() {
         administrator turns it on for that customer.
       </p>
 
+      <div className="card" style={{ padding: 20, marginBottom: 20 }}>
+        <h2 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 12px' }}>
+          Add a customer
+        </h2>
+        <CreateCustomerForm />
+      </div>
+
       {rows.length === 0 ? (
         <div className="card" style={{ padding: 40, textAlign: 'center' }}>
           <p style={{ margin: 0, fontWeight: 600 }}>No customers yet.</p>
           <p className="muted" style={{ marginTop: 8 }}>
-            This organisation has no customers. Add one to begin.
+            This organisation has no customers. Add one above to begin.
           </p>
         </div>
       ) : (
@@ -62,6 +67,7 @@ export default async function CustomersPage() {
               <tr>
                 <th>Customer</th>
                 <th>Ref</th>
+                <th>Sites</th>
                 <th>Assets</th>
                 <th>Users</th>
                 <th>Public visibility</th>
@@ -74,6 +80,7 @@ export default async function CustomersPage() {
                   <tr key={r.id}>
                     <td style={{ fontWeight: 600 }}>{r.name}</td>
                     <td className="mono">{r.account_ref ?? '—'}</td>
+                    <td className="num">{r.sites}</td>
                     <td className="num">{r.assets}</td>
                     <td className="num">{r.users}</td>
                     <td>
@@ -113,6 +120,17 @@ export default async function CustomersPage() {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {rows.length > 0 && (
+        <div className="card" style={{ padding: 20, marginTop: 20 }}>
+          <h2 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 12px' }}>
+            Add a site
+          </h2>
+          <CreateSiteForm
+            customers={rows.map((r) => ({ id: r.id, name: r.name }))}
+          />
         </div>
       )}
 

@@ -1,12 +1,11 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { requireUser, tenantOf, isAdmin } from '@/lib/auth';
+import { requireAdmin, tenantOf, isAdmin } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 
 /**
  * Enable or disable public visibility for one customer.
- *
  * Decision (sign-off): "public visibility optional but only administrator can
  * enable - disable per customer." Enforced twice: here the role is checked, and
  * the database trigger `guard_public_visibility` refuses the UPDATE for anyone
@@ -18,8 +17,7 @@ export async function setPublicVisibility(formData: FormData) {
   const value = String(formData.get('value') ?? '');
   if (!customerId || !['opt_in', 'opt_out'].includes(value)) return;
 
-  const user = await requireUser();
-  if (!isAdmin(user.role)) return; // administrators only — and the DB agrees
+  const user = await requireAdmin(); // administrators only — and the DB agrees
 
   await withTenant(tenantOf(user), async (c) => {
     await c.query(
@@ -28,4 +26,79 @@ export async function setPublicVisibility(formData: FormData) {
     );
   });
   revalidatePath('/app/customers');
+}
+
+export type CustomerState = { error?: string; ok?: string };
+
+const CUSTOMER_COLS = `organisation_id, name, trading_name, account_ref`;
+
+/** Create a customer. */
+export async function createCustomer(
+  _prev: CustomerState,
+  formData: FormData
+): Promise<CustomerState> {
+  const name = String(formData.get('name') ?? '').trim();
+  const trading = String(formData.get('trading_name') ?? '').trim() || null;
+  const ref = String(formData.get('account_ref') ?? '').trim() || null;
+
+  if (name.length < 2) return { error: 'Enter the customer name.' };
+
+  const user = await requireAdmin();
+
+  try {
+    await withTenant(tenantOf(user), async (c) => {
+      await c.query(
+        `INSERT INTO customers (${CUSTOMER_COLS}) VALUES ($1, $2, $3, $4)`,
+        [user.organisationId, name, trading, ref]
+      );
+      await c.query(
+        `INSERT INTO audit_events (organisation_id, actor_user_id, action,
+                                   entity_type, detail, outcome)
+         VALUES ($1, $2, 'customer.created', 'customer', $3, 'ok')`,
+        [user.organisationId, user.userId, name]
+      );
+    });
+  } catch (err) {
+    const e = err as { code?: string; message?: string };
+    // 23505 unique_violation on (organisation_id, account_ref)
+    if (e.code === '23505') {
+      return { error: `That account reference is already in use.` };
+    }
+    return { error: 'The customer could not be created.' };
+  }
+
+  revalidatePath('/app/customers');
+  return { ok: `${name} added.` };
+}
+
+/** Add a site to a customer. */
+export async function createSite(
+  _prev: CustomerState,
+  formData: FormData
+): Promise<CustomerState> {
+  const customerId = String(formData.get('customerId') ?? '');
+  const name = String(formData.get('name') ?? '').trim();
+  const postcode = String(formData.get('postcode') ?? '').trim() || null;
+
+  if (!customerId) return { error: 'Customer is required.' };
+  if (name.length < 2) return { error: 'Enter a site name.' };
+
+  const user = await requireAdmin();
+
+  await withTenant(tenantOf(user), async (c) => {
+    await c.query(
+      `INSERT INTO sites (organisation_id, customer_id, name, postcode)
+       VALUES ($1, $2, $3, $4)`,
+      [user.organisationId, customerId, name, postcode]
+    );
+    await c.query(
+      `INSERT INTO audit_events (organisation_id, actor_user_id, action,
+                                 entity_type, entity_id, outcome)
+       VALUES ($1, $2, 'site.created', 'site', $3, 'ok')`,
+      [user.organisationId, user.userId, customerId]
+    );
+  });
+
+  revalidatePath('/app/customers');
+  return { ok: `Site "${name}" added.` };
 }
