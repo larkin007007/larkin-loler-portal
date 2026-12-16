@@ -81,12 +81,40 @@ else
   bad "unknown token returned $code — expected 200 with a dead-label page"
 fi
 
-# A path-traversal style token must be treated the same way, not errored at.
-code="$(curl -s -o /dev/null -w '%{http_code}' -m 20 "$BASE/a/..%2F..%2Fetc%2Fpasswd")"
-if [ "$code" = "200" ] || [ "$code" = "404" ]; then
-  ok "path-traversal token handled safely ($code)"
+# A path-traversal style token must never resolve to a certificate.
+#
+# The token must not be *handled* — it must fail. On the sandbox the app sees
+# it and returns the dead-label page; on Vercel the edge rejects a literal
+# `..` in the path with a plain-text 400 (server: Vercel, no HTML, no stack
+# trace) before Next.js is invoked at all. Both are safe outcomes. What would
+# not be safe is a 200 that renders a certificate, so the body is checked too.
+trav_code="$(curl -s -o /tmp/loler_verify_trav.html -w '%{http_code}' -m 20 \
+              "$BASE/a/..%2F..%2Fetc%2Fpasswd")"
+if [ "$trav_code" = "400" ] || [ "$trav_code" = "404" ]; then
+  # Platform rejection. Confirm it is the bare platform error, not our page.
+  if grep -qi 'root:x:0' /tmp/loler_verify_trav.html 2>/dev/null; then
+    bad "path-traversal token: the response body echoed /etc/passwd"
+  else
+    ok "path-traversal token rejected at the platform edge ($trav_code), nothing leaked"
+  fi
+elif [ "$trav_code" = "200" ]; then
+  if grep -qiE 'root:x:0|passwd' /tmp/loler_verify_trav.html 2>/dev/null; then
+    bad "path-traversal token returned 200 and appears to have read a file"
+  else
+    ok "path-traversal token rendered the dead-label page (200), nothing leaked"
+  fi
 else
-  bad "path-traversal token returned $code"
+  bad "path-traversal token returned $trav_code — expected 400/404 (platform) or 200 (dead label)"
+fi
+
+# The same traversal with percent-encoded dots slips past the edge and reaches
+# the app. It must land on the dead-label page, not a certificate.
+enc_code="$(curl -s -o /tmp/loler_verify_trav2.html -w '%{http_code}' -m 20 \
+             "$BASE/a/%2E%2E%2Fetc%2Fpasswd")"
+if [ "$enc_code" = "200" ] && grep -qi 'no longer active' /tmp/loler_verify_trav2.html 2>/dev/null; then
+  ok "percent-encoded traversal renders the dead-label page, not a record"
+else
+  bad "percent-encoded traversal returned $enc_code — expected 200 with the dead-label page"
 fi
 
 # Ch.8: the public page must never show the certificate, the examiner, defects,

@@ -482,28 +482,58 @@ degradation, it is data loss.
 
 ## 3. Vercel
 
-Set every variable from `.env.example` in the project's environment panel —
-never in a file in the repo. `APP_SECRET` is `openssl rand -hex 32`.
+Set these in the project's environment panel — never in a file in the repo.
+**Only three are read by code today**, verified by grep across `src/`:
 
     # the POOLER string, not the direct one — see §1.1 for why
     DATABASE_URL=postgresql://loler_connector.<project-ref>:<connector-password>@aws-1-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require
     # serverless: one connection per instance (Supabase's own guidance)
     DB_POOL_MAX=1
-    APP_SECRET=<openssl rand -hex 32>
-    APP_ORIGIN=https://portal.larkinloler.com
+    # local | s3. Keep local until the R2 bucket exists — with local, photos
+    # land in /tmp and do not survive a cold start.
+    STORAGE_DRIVER=local
+
+Once object storage is provisioned, switch to `s3` and add the four:
+
     STORAGE_DRIVER=s3
     S3_ENDPOINT=...
     S3_BUCKET=...
     S3_ACCESS_KEY_ID=...
     S3_SECRET_ACCESS_KEY=...
     S3_REGION=auto
-    RESEND_API_KEY=...
-    EMAIL_FROM="Larkin Engineering <noreply@send.larkinloler.com>"
-    EMAIL_REPLY_TO=office@larkinloler.com
-    SENTRY_DSN=...
 
-Note the `sslmode=require` suffix if the driver asks for it. `pg-connection-string`
-parses `sslmode` correctly, so `?sslmode=require` on the URL is enough.
+`APP_SECRET`, `APP_ORIGIN`, `RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_REPLY_TO`
+and `SENTRY_DSN` appear in `.env.example` but are **not referenced anywhere in
+`src/`** — sessions are opaque database-backed tokens, so there is no signing
+secret to set. Adding them does nothing; leave them out until a feature reads
+them.
+
+### `sslmode=require` and the certificate chain
+
+`pg` 8.13 / `pg-connection-string` 2.14 treat `sslmode=require` as
+`verify-full`. Supabase presents a self-signed chain on the pooler, so an
+unadorned `?sslmode=require` fails with
+`self-signed certificate in certificate chain`. `src/lib/db.ts` calls
+`libpqCompat()`, which appends `uselibpqcompat=true` when it sees
+`sslmode=require`, restoring libpq's semantics. So:
+
+- **the app** — put plain `?sslmode=require` in `DATABASE_URL`; the code adapts
+- **`psql`** — also plain `?sslmode=require`; `psql` links libpq and rejects
+  `uselibpqcompat` as `invalid URI query parameter`, which breaks section 7 of
+  `verify-deploy.sh` with eleven false failures
+
+### If the deploy still 500s
+
+    curl -s https://<your-deployment>/api/health
+
+answers `{"ok":true,"db":"reachable"}` or `{"ok":false,"reason":"..."}` with
+one of `not_configured | dns | auth | tls | refused | permission | other`. It
+reports the failure class and nothing else — no host, user, password or
+version — so it is safe to leave on in production.
+
+`dns` on a live deployment is almost always the wrong pooler cluster: `aws-0`
+returns `(ENOTFOUND) tenant/user loler_connector.<ref> not found`, which reads
+like a bad password but is a wrong host. See §1.1.
 
 ---
 
@@ -536,7 +566,14 @@ It tests the things that fail quietly: that `/app` and `/portal` refuse an
 unauthenticated request, that an unknown token renders the dead-label page
 rather than an error, that the public page leaks none of
 certificate/examiner/signature/sign-in/defect, that `noindex` and `robots.txt`
-are in place. Nine checks, exit 0 when clean.
+are in place. 23 checks with `L` exported, exit 0 when clean.
+
+Note that a path-traversal token (`/a/..%2F..%2Fetc%2Fpasswd`) is rejected by
+**Vercel's edge** with a plain-text 400 before Next.js runs — `server: Vercel`,
+`x-vercel-error: BAD_REQUEST`, no HTML and no stack trace. That is a safe
+outcome and the script accepts it; the same request against a local server
+reaches the app and renders the dead-label page. What would not be safe is a
+200 that renders a record, so the script inspects the body in both cases.
 
 **Section 7 of that script is the one that matters and the one that needs a
 password.** Export `L` as the same database URL the app uses and it checks the
