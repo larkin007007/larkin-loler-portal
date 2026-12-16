@@ -119,6 +119,114 @@ a:hover { text-decoration: underline; }
 }
 .content { padding: var(--sp-5); }
 
+/* ---- rail brand ----------------------------------------------------------
+   The logo block at the top of the rail.
+
+   Larkin, 17 Dec 2026: "Make logo in top left larger to fit and not restricted
+   to round." It was a 34px circle with `object-fit: cover`, which crops the
+   ends off a wordmark. Now it is a 56px box that keeps the logo's own
+   proportions: `contain`, so a wide logo is wide and a square logo is square,
+   and nothing is cut off. A hairline border and a little padding keep a
+   white-on-white logo from disappearing into the rail.
+   ------------------------------------------------------------------------- */
+.rail-brand {
+  display: flex; align-items: center; gap: 12px;
+  padding: 16px var(--sp-4);
+  border-bottom: var(--bw-1) solid var(--border);
+  min-width: 0;
+}
+.rail-logo {
+  flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 56px; height: 56px;
+  padding: 4px;
+  background: #fff;
+  border: var(--bw-1) solid var(--border);
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+.rail-logo img {
+  max-width: 100%; max-height: 100%;
+  width: auto; height: auto;
+  object-fit: contain;      /* the shape is the tenant's, not ours */
+  display: block;
+}
+.rail-logo-initial {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-text);
+  font-weight: 700;
+  font-size: 24px;
+  padding: 0;
+}
+.rail-wordmark { line-height: 1.2; min-width: 0; }
+.rail-wordmark-name {
+  font-size: 12px; font-weight: 700;
+  letter-spacing: .14em; text-transform: uppercase;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.rail-wordmark-sub { font-size: 10.5px; color: var(--text-muted); }
+
+/* ---- topbar chip + user menu -------------------------------------------- */
+.scope-chip {
+  font-size: 10px; font-weight: 700; letter-spacing: .07em;
+  padding: 3px 7px; border-radius: 4px;
+  background: var(--surface-sunken);
+  border: var(--bw-1) solid var(--border);
+  color: var(--text-muted);
+  flex: none;
+}
+
+.usermenu { position: relative; flex: none; }
+.usermenu-btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  height: 36px; padding: 0 10px;
+  background: transparent; color: var(--text);
+  border: var(--bw-1) solid var(--border);
+  border-radius: var(--r-md);
+  font-family: var(--font-sans); font-size: var(--fs-sm); font-weight: 500;
+  cursor: pointer;
+}
+.usermenu-btn:hover { background: var(--surface-sunken); }
+.usermenu-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.usermenu-avatar {
+  flex: none;
+  display: inline-grid; place-items: center;
+  width: 24px; height: 24px; border-radius: 999px;
+  background: var(--accent); color: var(--accent-text);
+  font-size: 11px; font-weight: 700;
+}
+.usermenu-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usermenu-caret { color: var(--text-muted); font-size: 10px; }
+
+.usermenu-pop {
+  position: absolute; right: 0; top: calc(100% + 6px);
+  z-index: 40;
+  min-width: 240px;
+  background: var(--surface-raised);
+  border: var(--bw-1) solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-2);
+  padding: 6px;
+}
+.usermenu-ident {
+  padding: 8px 10px 10px;
+  border-bottom: var(--bw-1) solid var(--border);
+  margin-bottom: 4px;
+}
+.usermenu-item {
+  display: block; width: 100%;
+  padding: 9px 10px;
+  border: none; background: transparent;
+  border-radius: var(--r-sm);
+  color: var(--text); text-align: left;
+  font-family: var(--font-sans); font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.usermenu-item:hover { background: var(--surface-sunken); text-decoration: none; }
+.usermenu-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.usermenu-signout { color: var(--danger); font-weight: 600; }
+
 table.data { width: 100%; border-collapse: collapse; }
 table.data th {
   text-align: left; font-size: var(--fs-xs); text-transform: uppercase;
@@ -128,6 +236,101 @@ table.data th {
 table.data td { padding: var(--sp-3) var(--sp-4); border-bottom: var(--bw-1) solid var(--border); font-size: var(--fs-sm); }
 table.data tr:last-child td { border-bottom: none; }
 table.data tbody tr:hover { background: var(--surface-sunken); }
+
+/* ==========================================================================
+   NARROW SCREENS — the S24 Ultra cut-off.
+   ==========================================================================
+
+   Larkin, 17 Dec: "I can't access the right hand of screen on Samsung S24
+   Ultra in either portrait or landscape."
+
+   The cause was not a single bad width, it was three things adding up:
+
+     1. a 220px side rail that never collapsed, so on a 412px phone the
+        content column was ~190px wide and every table inside it overflowed;
+     2. `table.data { width: 100% }` with cells that cannot wrap to nothing —
+        a table's min-content width is the sum of its columns' longest
+        unbreakable word, which for a register row is 400px+ — so the table
+        widened the page rather than its own box;
+     3. no `overflow` container, so the widened page was the scrollable thing
+        and the right-hand columns sat off-canvas.
+
+   The cure is below, and it is deliberately CSS only: no component knows about
+   it, so every screen that uses the shell and the table class is fixed at once.
+
+   Breakpoint is 900px: above it there is room for the rail and the dense table
+   (the spec's "desk, two screens, keyboard" examiner layout); below it the rail
+   becomes a horizontal strip and the tables scroll in their own box. */
+
+@media (max-width: 900px) {
+  /* The shell stacks: a nav strip on top, then the content. `min-height: 100vh`
+     would leave a tall empty page under a short one, so it becomes `min-height:
+     0` and the window scrolls normally. */
+  .app-shell { display: block; min-height: 0; }
+
+  /* The rail turns into a horizontal scrolling strip. The logo block keeps its
+     full size — it is the one thing that should stay recognisable — and the
+     nav items become chips. `overflow-x: auto` on the strip rather than on the
+     page: the strip scrolls, the document does not. */
+  .side-rail {
+    width: 100%; flex-direction: column;
+    border-right: none; border-bottom: var(--bw-1) solid var(--border);
+  }
+  .side-rail nav {
+    display: flex; flex-wrap: nowrap; gap: 2px;
+    overflow-x: auto; -webkit-overflow-scrolling: touch;
+    padding: 6px var(--sp-2);
+    /* the strip is a scroller, not a page-widener */
+    max-width: 100%;
+  }
+  .side-rail a.nav {
+    display: inline-flex; align-items: center; flex: 0 0 auto;
+    margin: 0; padding: 8px 12px; white-space: nowrap;
+    font-size: var(--fs-sm);
+    /* a 44px touch target (Ch.10) without making the strip tall */
+    min-height: var(--target-min);
+  }
+
+  .topbar { padding: 0 var(--sp-3); }
+  .content { padding: var(--sp-3); }
+
+  /* THE TABLE RULE. `display: block` + `overflow-x: auto` makes the table
+     scroll inside its own box instead of widening the document. `max-width:
+     100%` is what stops it: without it a block-level scroller still reports the
+     table's intrinsic width and the parent grows. */
+  .table-scroll {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .table-scroll > table.data { width: auto; min-width: 100%; }
+
+  /* A table with no scroll wrapper still must not widen the page. This is the
+     belt-and-braces half: any table inside the content column is capped and its
+     wrapper scrolls. */
+  .content { overflow-x: hidden; }
+  .content table.data { display: block; overflow-x: auto; max-width: 100%; }
+
+  /* Denser rows on a phone: the 16px padding on each side of every cell was
+     eating the width that the columns needed. */
+  table.data th, table.data td { padding: var(--sp-2) var(--sp-3); }
+}
+
+/* Very narrow (a phone in portrait): the rail strip scrolls, and headings that
+   were written for a desk de-emphasise rather than wrap into three lines. */
+@media (max-width: 520px) {
+  .content h1 { font-size: 22px !important; }
+  .side-rail nav { padding: 4px; }
+}
+
+/* A landscape phone is wide but short. The old 100vh minimum plus a tall rail
+   meant the content began below the fold. */
+@media (max-height: 520px) and (orientation: landscape) {
+  .app-shell { min-height: 0; }
+  .topbar { height: 44px; }
+}
 
 /* ==========================================================================
    Themes — paper · workshop · hivis

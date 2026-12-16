@@ -64,6 +64,10 @@ export async function uploadAssetPhoto(
 
   revalidatePath(`/app/assets/${assetId}`);
   revalidatePath('/app/documents');
+  // The thumbnail column on the register and the label sheet both read
+  // has_photo, so adding a photograph changes two other screens.
+  revalidatePath('/app');
+  revalidatePath('/app/labels');
   return { ok: `Photograph added to ${asset.asset_tag}.` };
 }
 

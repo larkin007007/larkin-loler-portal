@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { requireUser } from '@/lib/auth';
 import { getBrand } from '@/lib/brand';
 import { logoutAction } from '@/app/actions';
+import { UserMenu } from './UserMenu';
 
 type NavItem = { href: string; label: string };
 
@@ -9,6 +10,18 @@ type NavItem = { href: string; label: string };
  * The shared chrome for /app and /portal.
  * Spec Ch.2: "Three distinct shells, one design system." This is the frame;
  * each shell passes its own nav, derived from the role the database returned.
+ *
+ * CHANGED 17 Dec 2026, at Larkin's request:
+ *
+ *   * the logo is bigger and no longer forced into a circle. It was a 34px
+ *     round crop, which chopped the edges off a wordmark. Now it is a 56px
+ *     box with `object-fit: contain`, so a wide logo stays wide and a square
+ *     one stays square — the shape is the tenant's, not ours;
+ *   * the user's name, role, display settings, password and sign-out have
+ *     moved from the bottom of the side rail to the TOP RIGHT of the topbar,
+ *     behind the user's own name. Spec Ch.5 puts account actions where people
+ *     look for them, and on a phone the foot of a 100vh rail was below the
+ *     fold — the settings link was unreachable without scrolling the rail.
  */
 export async function Shell({
   children,
@@ -24,150 +37,57 @@ export async function Shell({
   const user = await requireUser();
   const brand = await getBrand(user);
 
+  const wordmark = brand.wordmark ?? brand.organisationName ?? 'LOLER';
+  const initial = wordmark.trim().charAt(0).toUpperCase();
+
   return (
     <div className="app-shell">
       <aside className="side-rail">
-        <div
-          style={{
-            padding: '18px 20px',
-            borderBottom: '1px solid var(--border)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-          }}
-        >
+        <div className="rail-brand">
           {/* The organisation's own logo, from organisations.brand_json.
               White-label is the point: a second tenant sees its own mark here,
-              not Larkin's. Falls back to the letter of the tenant name so a
-              brand-less organisation (or a not-yet-branded seed) still reads
-              as itself rather than as a blank square. */}
+              not Larkin's. `contain`, not `cover`: a circular crop of a wide
+              wordmark loses the ends of the words. */}
           {brand.logoUrl ? (
-            <span
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 999,
-                background: '#fff',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                overflow: 'hidden',
-                flex: 'none',
-                border: '1px solid var(--border)',
-              }}
-            >
+            <span className="rail-logo">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={brand.logoUrl}
-                alt={brand.wordmark ?? brand.organisationName ?? 'Organisation logo'}
-                style={{ height: '100%', width: '100%', objectFit: 'cover' }}
+                alt={wordmark}
+                title={wordmark}
               />
             </span>
           ) : (
-            <div
-              style={{
-                width: 30,
-                height: 30,
-                borderRadius: 7,
-                background: 'var(--accent)',
-                color: 'var(--accent-text)',
-                display: 'grid',
-                placeItems: 'center',
-                fontWeight: 700,
-                flex: 'none',
-              }}
-            >
-              {(brand.wordmark ?? brand.organisationName ?? 'L').trim().charAt(0).toUpperCase()}
-            </div>
+            <span className="rail-logo rail-logo-initial" aria-hidden="true">
+              {initial}
+            </span>
           )}
-          <div style={{ lineHeight: 1.2, minWidth: 0 }}>
-            <div
-              style={{
-                fontSize: 12,
-                fontWeight: 700,
-                letterSpacing: '0.14em',
-                textTransform: 'uppercase',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                maxWidth: 140,
-              }}
-              title={brand.wordmark ?? brand.organisationName ?? ''}
-            >
-              {brand.wordmark ?? brand.organisationName ?? 'LOLER'}
-            </div>
-            <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-              LOLER Portal
-            </div>
+          <div className="rail-wordmark" title={wordmark}>
+            <div className="rail-wordmark-name">{wordmark}</div>
+            <div className="rail-wordmark-sub">LOLER Portal</div>
           </div>
         </div>
 
-        <nav style={{ padding: '8px 0', flex: 1 }}>
+        <nav aria-label="Sections">
           {nav.map((n) => (
             <Link key={n.href} href={n.href} className="nav">
               {n.label}
             </Link>
           ))}
         </nav>
-
-        <div
-          style={{
-            padding: 14,
-            borderTop: '1px solid var(--border)',
-            fontSize: 12,
-          }}
-        >
-          <div style={{ fontWeight: 600 }}>{user.name}</div>
-          <div style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-            {user.role.replace(/_/g, ' ')}
-          </div>
-          <Link
-            href="/account/appearance"
-            style={{
-              display: 'block',
-              marginTop: 10,
-              fontSize: 11,
-              color: 'var(--text-muted)',
-            }}
-          >
-            Display settings
-          </Link>
-          <Link
-            href="/account/password"
-            style={{
-              display: 'block',
-              marginTop: 6,
-              fontSize: 11,
-              color: 'var(--text-muted)',
-            }}
-          >
-            Change password
-          </Link>
-          <form action={logoutAction} style={{ marginTop: 10 }}>
-            <button className="btn btn-secondary btn-full" style={{ height: 32, fontSize: 12 }}>
-              Sign out
-            </button>
-          </form>
-        </div>
       </aside>
 
       <div className="main">
         <header className="topbar">
-          <span style={{ fontSize: 13, fontWeight: 600 }}>{title}</span>
-          <span
-            style={{
-              fontSize: 10,
-              fontWeight: 700,
-              letterSpacing: '0.07em',
-              padding: '3px 7px',
-              borderRadius: 4,
-              background: 'var(--surface-sunken)',
-              border: '1px solid var(--border)',
-              color: 'var(--text-muted)',
-            }}
-          >
-            {scope.toUpperCase()}
-          </span>
+          <span style={{ fontSize: 13, fontWeight: 600, minWidth: 0 }}>{title}</span>
+          <span className="scope-chip">{scope.toUpperCase()}</span>
+          {/* push the account block to the far right */}
+          <span style={{ flex: 1 }} />
+          <UserMenu
+            name={user.name}
+            email={user.email}
+            role={user.role}
+          />
         </header>
         <main className="content">{children}</main>
       </div>

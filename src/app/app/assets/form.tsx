@@ -1,7 +1,7 @@
 'use client';
 
 import { useActionState, useState, useTransition } from 'react';
-import { createAsset, rotatePublicToken, type AssetState } from './actions';
+import { createAsset, rotatePublicToken, uploadAssetPhoto, type AssetState } from './actions';
 import { PhotoPicker } from './photo-picker';
 
 const EMPTY: AssetState = {};
@@ -215,6 +215,101 @@ export function CreateAssetForm({
       >
         {busy ? 'Adding…' : 'Add asset'}
       </button>
+      <Message state={state} />
+    </form>
+  );
+}
+
+/**
+ * Add or replace the identification photograph on an asset that already exists.
+ *
+ * Larkin, 17 Dec 2026: "add Larkin Testing's assets to show photos." The upload
+ * action and the store were already written for the add-asset form, but nothing
+ * called them from an existing asset — so an asset created without a photograph
+ * could never get one, and the register, the label sheet and the public label
+ * page all showed a placeholder for ever.
+ *
+ * Same picker as the add-asset form, same browser resize, same thumbnail. The
+ * only difference is the destination: an owned asset rather than one being
+ * created in the same request.
+ */
+export function AddPhotoForm({
+  assetId,
+  hasPhoto,
+}: {
+  assetId: string;
+  hasPhoto: boolean;
+}) {
+  const [state, dispatch, pending] = useActionState<AssetState, FormData>(
+    uploadAssetPhoto,
+    EMPTY
+  );
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [thumb, setThumb] = useState<File | null>(null);
+  const [open, setOpen] = useState(false);
+
+  if (!open) {
+    return (
+      <div>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          style={{ height: 30, fontSize: 12 }}
+          onClick={() => setOpen(true)}
+        >
+          {hasPhoto ? 'Replace photograph' : 'Add a photograph'}
+        </button>
+        {state.ok && (
+          <span
+            role="status"
+            style={{ marginLeft: 10, fontSize: 12, color: 'var(--st-intest-text)' }}
+          >
+            {state.ok}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <form
+      action={(fd) => {
+        fd.set('assetId', assetId);
+        if (photo) fd.set('photo', photo);
+        if (thumb) fd.set('photoThumb', thumb);
+        dispatch(fd);
+      }}
+      style={{ maxWidth: 520 }}
+    >
+      <PhotoPicker
+        onPick={(f, t) => {
+          setPhoto(f);
+          setThumb(t);
+        }}
+        disabled={pending}
+        hint="This picture appears on the register, the asset page and — unless this customer is opted out — the public label page. It is an identification picture only: a defect photograph is never shown publicly."
+      />
+      <div style={{ display: 'flex', gap: 10, marginTop: 12 }}>
+        <button
+          type="submit"
+          className="btn btn-primary"
+          disabled={pending || !photo}
+        >
+          {pending ? 'Saving…' : 'Save photograph'}
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={pending}
+          onClick={() => {
+            setPhoto(null);
+            setThumb(null);
+            setOpen(false);
+          }}
+        >
+          Cancel
+        </button>
+      </div>
       <Message state={state} />
     </form>
   );

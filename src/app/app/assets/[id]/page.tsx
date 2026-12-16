@@ -8,7 +8,7 @@ import { staffNav } from '@/lib/nav';
 import { publicUrl, shortCode, qrDataUrl } from '@/lib/labels';
 import { statusLabel, isDoNotUse } from '@/lib/status';
 import { visibilityLabel, visibilityTitle } from '@/lib/visibility';
-import { RotateTokenButton } from '../form';
+import { RotateTokenButton, AddPhotoForm } from '../form';
 
 type Asset = {
   id: string;
@@ -203,6 +203,13 @@ export default async function AssetPage({
               {asset.description} · {asset.customer_name}
               {asset.site_name ? ` · ${asset.site_name}` : ''}
             </p>
+            {/* The photograph control sits under the title, beside the picture
+                it governs — not in a settings page. Same picker as the
+                add-asset form: camera or library, resized in the browser, with
+                a 200px thumbnail derived from the same bitmap. */}
+            <div style={{ marginTop: 10 }}>
+              <AddPhotoForm assetId={asset.id} hasPhoto={hasPhoto} />
+            </div>
           </div>
         </div>
         <span className={`pill pill-${asset.status}`} style={{ fontSize: 13 }}>
