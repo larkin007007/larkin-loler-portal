@@ -206,7 +206,7 @@ export function PhotoPicker({
 
       <p className="muted" style={{ margin: '8px 0 0', fontSize: 12 }}>
         {hint ??
-          'A thumbnail of this photograph appears on the register, the asset page and the public label page, so anyone scanning the label can see they have the right machine. It is an identification picture only — no defect photographs are ever shown publicly.'}
+          'Shown on the register, the asset page and — unless this customer is opted out — the public label page, so anyone scanning the label can see they have the right machine. It is an identification picture only: a defect photograph is never shown publicly.'}
       </p>
     </div>
   );

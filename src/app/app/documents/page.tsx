@@ -4,6 +4,7 @@ import { requireStaff, tenantOf, isAdmin } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 import { staffNav } from '@/lib/nav';
 import { UploadDocumentForm } from './form';
+import { visibilityLabel, visibilityTitle } from '@/lib/visibility';
 import { StorageCheckButton } from './storage-check';
 
 /**
@@ -222,9 +223,9 @@ export default async function DocumentsPage({
                     <span
                       className="muted"
                       style={{ fontSize: 11 }}
-                      title="Who may download this document"
+                      title={visibilityTitle(r.visibility)}
                     >
-                      {r.visibility === 'internal' ? 'staff only' : r.visibility}
+                      {visibilityLabel(r.visibility)}
                     </span>
                   </td>
                   <td className="muted" style={{ fontSize: 11 }}>

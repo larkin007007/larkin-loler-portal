@@ -39,6 +39,38 @@ export type PhotoAsset = {
 export type PhotoResult = { ok: true; documentId: string } | { error: string };
 
 /**
+ * Who may see a photograph attached to a piece of equipment.
+ *
+ * A photograph taken when the asset is recorded is an IDENTIFICATION picture —
+ * "this is the machine" — and its whole purpose is the public label page, where
+ * Ch.8 rank 2 asks for "enough that the scanner is certain they are looking at
+ * the right machine". Larkin, 17 Dec 2026, chose the simple option: an add-asset
+ * photo is public.
+ *
+ * That is `public_summary` — the same value the status read uses — and it does
+ * NOT mean the picture is on the internet. Three gates stand in front of it:
+ *
+ *   1. the customer must be opted in (customers.public_visibility_override, or
+ *      the organisation default) — an admin-only toggle, per customer;
+ *   2. the reader is public_asset_photo(tok), which returns the key of an
+ *      ASSET photo only — owner_asset_id, never owner_inspection_id — so a
+ *      defect photograph cannot reach the public page by construction;
+ *   3. the object itself is served by /a/{token}/photo, which resolves the token
+ *      and nothing else.
+ *
+ * An inspection defect photograph is a different thing entirely and is written
+ * by the sync route with `customer` visibility: staff and the asset's own
+ * customer, never the public.
+ *
+ * `public_summary` also makes the photograph visible to that customer's users,
+ * which is right: it is a picture of their equipment.
+ */
+export type AssetPhotoVisibility = 'internal' | 'customer' | 'public_summary';
+
+/** The default for a photograph recorded against an asset. See the note above. */
+export const ASSET_PHOTO_VISIBILITY: AssetPhotoVisibility = 'public_summary';
+
+/**
  * Sniff the container from the bytes. An attacker controls both the filename
  * and the Content-Type header, so neither is evidence of anything.
  */
@@ -74,7 +106,13 @@ export async function storeAssetPhoto(
    * src/lib/offline/photo.client.ts). Optional: a caller without one still gets
    * a working photograph, it is simply larger everywhere it is drawn.
    */
-  thumb?: File | null
+  thumb?: File | null,
+  /**
+   * Who may see it. Defaults to ASSET_PHOTO_VISIBILITY — an identification
+   * picture of the machine, which the public label page may show unless the
+   * customer is opted out. See the note on that constant.
+   */
+  visibility: AssetPhotoVisibility = ASSET_PHOTO_VISIBILITY
 ): Promise<PhotoResult> {
   if (file.size === 0) return { error: 'That photograph is empty.' };
   if (file.size > MAX_PHOTO_BYTES) {
@@ -132,7 +170,7 @@ export async function storeAssetPhoto(
            organisation_id, customer_id, document_type, owner_asset_id,
            storage_key, filename, mime_type, bytes, sha256,
            thumbnail_key, thumbnail_bytes, visibility, uploaded_by)
-         VALUES ($1, $2, 'photo', $3, $4, $5, $6, $7, $8, $9, $10, 'internal', $11)
+         VALUES ($1, $2, 'photo', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          RETURNING id`,
         [
           asset.organisation_id,
@@ -145,6 +183,7 @@ export async function storeAssetPhoto(
           sha256,
           thumbKey,
           thumbBytes ? thumbBytes.length : null,
+          visibility,
           ctx.userId,
         ]
       );
@@ -157,7 +196,7 @@ export async function storeAssetPhoto(
           asset.organisation_id,
           ctx.userId,
           asset.id,
-          `photograph on ${asset.asset_tag} · ${bytes.length} bytes · sha256 ${sha256.slice(0, 16)}…`,
+          `photograph on ${asset.asset_tag} · ${bytes.length} bytes · sha256 ${sha256.slice(0, 16)}… · seen by: ${visibility}`,
         ]
       );
 

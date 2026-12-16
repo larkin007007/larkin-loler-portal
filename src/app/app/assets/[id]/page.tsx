@@ -7,6 +7,7 @@ import { withTenant } from '@/lib/db';
 import { staffNav } from '@/lib/nav';
 import { publicUrl, shortCode, qrDataUrl } from '@/lib/labels';
 import { statusLabel, isDoNotUse } from '@/lib/status';
+import { visibilityLabel, visibilityTitle } from '@/lib/visibility';
 import { RotateTokenButton } from '../form';
 
 type Asset = {
@@ -396,8 +397,12 @@ export default async function AssetPage({
                   <td style={{ fontWeight: 600 }}>{d.filename}</td>
                   <td className="mono">{d.revision ?? '—'}</td>
                   <td className="mono">{d.review_due_at ?? '—'}</td>
-                  <td className="muted" style={{ fontSize: 11 }}>
-                    {d.visibility === 'internal' ? 'staff only' : d.visibility}
+                  <td
+                    className="muted"
+                    style={{ fontSize: 11 }}
+                    title={visibilityTitle(d.visibility)}
+                  >
+                    {visibilityLabel(d.visibility)}
                   </td>
                   <td className="mono muted">{d.ingested_at}</td>
                   <td>

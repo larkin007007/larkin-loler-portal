@@ -199,7 +199,7 @@ export function CreateAssetForm({
             setThumb(t);
           }}
           disabled={busy}
-          hint="A thumbnail of this photograph appears on the register, the asset page and the public label page, so anyone scanning the label can see they have the right machine."
+          hint="Shown on the register, the asset page and — unless this customer is opted out — the public label page, so anyone scanning the label can see they have the right machine. It is an identification picture only: a defect photograph is never shown publicly."
         />
       </div>
 
