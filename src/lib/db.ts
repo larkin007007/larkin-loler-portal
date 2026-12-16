@@ -13,50 +13,68 @@ import { Pool, type PoolClient } from 'pg';
  * variables inside a transaction. Forgetting to set them returns zero rows.
  */
 
-if (!process.env.DATABASE_URL) {
-  throw new Error('DATABASE_URL is not set');
-}
-
 /**
- * Pool sizing.
+ * The pool is created on first use, not at module load.
  *
- * On Vercel each serverless instance keeps its own pool, and the number of warm
- * instances is not something you control. Supabase's own guidance is explicit:
- * "Set the pool to 1 connection. The client is shared by every invocation on
- * that warm instance, so this caps the instance, not the request."
+ * `next build` evaluates every route module to collect page data, and a
+ * module-level `throw` when DATABASE_URL is missing makes the BUILD fail — with
+ * an error that names a page, not the missing variable, so it reads like a code
+ * fault. It also runs the build on a machine that has no business holding a
+ * database credential.
  *
- * Locally a handful of connections is fine and faster. On a serverless host it
- * is how you exhaust the pool — Supabase Free allows 60 direct connections and
- * a few dozen warm instances at 10 each would blow through it.
- *
- * DB_POOL_MAX is read as a number and falls back to 10 for local development.
+ * Building a page needs no database connection. Serving one does. So the
+ * failure is deferred to the first query, where the message can say what is
+ * actually wrong.
  */
-const poolMax = Number(process.env.DB_POOL_MAX ?? '') || 10;
+let pool: Pool | null = null;
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  max: poolMax,
-  idleTimeoutMillis: 30_000,
-  // Serverless runtimes freeze between requests, leaving pooled sockets stale.
-  // Without a connect timeout those surface as queries that hang until the
-  // function execution limit — see Supabase's CONNECT_TIMEOUT troubleshooting.
-  connectionTimeoutMillis: 10_000,
-  // A statement that never returns must not hold a connection for ever.
-  statement_timeout: 15_000,
-  query_timeout: 15_000,
-});
+function getPool(): Pool {
+  if (pool) return pool;
 
-/**
- * A hosted Postgres closes idle connections; a pooled socket that was closed
- * server-side throws on next use. Swallow the error rather than crashing the
- * process — the pool replaces the connection on the next checkout.
- */
-pool.on('error', (err) => {
-  if (kDebug(process.env)) {
-    // eslint-disable-next-line no-console
-    console.error('[db] idle client error:', err.message);
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) {
+    throw new Error(
+      'DATABASE_URL is not set. The application can build without it but cannot ' +
+        'serve a request: set it in the hosting platform environment panel ' +
+        '(see README-DEPLOY.md §3). It must be the pooler string as ' +
+        'loler_connector.<project-ref>, never the postgres role.'
+    );
   }
-});
+
+  // On Vercel each serverless instance keeps its own pool, and the number of
+  // warm instances is not something you control. Supabase's own guidance is
+  // explicit: "Set the pool to 1 connection. The client is shared by every
+  // invocation on that warm instance, so this caps the instance, not the
+  // request." Locally a handful is fine and faster.
+  const poolMax = Number(process.env.DB_POOL_MAX ?? '') || 10;
+
+  pool = new Pool({
+    connectionString,
+    max: poolMax,
+    idleTimeoutMillis: 30_000,
+    // Serverless runtimes freeze between requests, leaving pooled sockets
+    // stale. Without a connect timeout those surface as queries that hang
+    // until the function execution limit.
+    connectionTimeoutMillis: 10_000,
+    // A statement that never returns must not hold a connection for ever.
+    statement_timeout: 15_000,
+    query_timeout: 15_000,
+  });
+
+  /**
+   * A hosted Postgres closes idle connections; a pooled socket that was closed
+   * server-side throws on next use. Swallow the error rather than crashing the
+   * process — the pool replaces the connection on the next checkout.
+   */
+  pool.on('error', (err) => {
+    if (kDebug(process.env)) {
+      // eslint-disable-next-line no-console
+      console.error('[db] idle client error:', err.message);
+    }
+  });
+
+  return pool;
+}
 
 function kDebug(env: NodeJS.ProcessEnv): boolean {
   return env.NODE_ENV !== 'production';
@@ -80,7 +98,7 @@ export async function withTenant<T>(
   ctx: TenantContext,
   fn: (client: PoolClient) => Promise<T>
 ): Promise<T> {
-  const client = await pool.connect();
+  const client = await getPool().connect();
   try {
     await client.query('BEGIN');
     await client.query('SET LOCAL ROLE loler_app');
@@ -119,7 +137,7 @@ export async function withTenant<T>(
 export async function withAuthRole<T>(
   fn: (client: PoolClient) => Promise<T>
 ): Promise<T> {
-  const client = await pool.connect();
+  const client = await getPool().connect();
   try {
     await client.query('BEGIN');
     await client.query('SET LOCAL ROLE loler_auth');
@@ -149,7 +167,7 @@ export async function withAuthRole<T>(
 export async function withPublicRole<T>(
   fn: (client: PoolClient) => Promise<T>
 ): Promise<T> {
-  const client = await pool.connect();
+  const client = await getPool().connect();
   try {
     await client.query('BEGIN');
     await client.query('SET LOCAL ROLE loler_public');
@@ -165,5 +183,7 @@ export async function withPublicRole<T>(
 }
 
 export async function closePool(): Promise<void> {
-  await pool.end();
+  // `pool` may be null: nothing has queried, so no pool was ever created.
+  if (pool) await pool.end();
+  pool = null;
 }
