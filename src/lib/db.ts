@@ -28,6 +28,38 @@ import { Pool, type PoolClient } from 'pg';
  */
 let pool: Pool | null = null;
 
+/**
+ * `sslmode=require` means "encrypt, do not verify the certificate" to libpq,
+ * which is what Supabase's connection strings assume and what psql does.
+ *
+ * `pg` 8.13 does not: since pg-connection-string 2.14 it treats `require`
+ * exactly like `verify-full`. Supabase's chain ends in a self-signed root that
+ * Node does not trust, so every connection fails with
+ *
+ *     ERROR: self-signed certificate in certificate chain
+ *
+ * which surfaces as a 500 on every page that touches the database, and reads
+ * like a bad password or a wrong host rather than a TLS setting.
+ *
+ * `uselibpqcompat=true` restores the libpq meaning. pg prints that advice in
+ * its own warning text. Adding it here means the URL Supabase documents works
+ * unchanged, instead of every environment needing a hand-edited query string.
+ */
+function libpqCompat(connectionString: string): string {
+  let url: URL;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    // Not a URL — hand it to the driver and let it produce its own error.
+    return connectionString;
+  }
+  const mode = url.searchParams.get('sslmode');
+  if (mode === 'require' && !url.searchParams.has('uselibpqcompat')) {
+    url.searchParams.set('uselibpqcompat', 'true');
+  }
+  return url.toString();
+}
+
 function getPool(): Pool {
   if (pool) return pool;
 
@@ -49,7 +81,7 @@ function getPool(): Pool {
   const poolMax = Number(process.env.DB_POOL_MAX ?? '') || 10;
 
   pool = new Pool({
-    connectionString,
+    connectionString: libpqCompat(connectionString),
     max: poolMax,
     idleTimeoutMillis: 30_000,
     // Serverless runtimes freeze between requests, leaving pooled sockets
