@@ -77,20 +77,33 @@ export async function GET() {
   // so this is reported separately rather than folded into `ok`.
   let storage = 'unknown';
   let canIssue = false;
+  let missing: string[] = [];
   try {
-    const { storageIsEphemeral, certificateStorageIsDurable } = await import(
-      '@/lib/storage'
-    );
+    const {
+      storageIsEphemeral,
+      certificateStorageIsDurable,
+      storageConfigProblems,
+    } = await import('@/lib/storage');
     storage = storageIsEphemeral() ? 'local' : 's3';
-    canIssue = certificateStorageIsDurable();
+    missing = storageConfigProblems();
+    // Both conditions: the bytes would survive, and the settings they would be
+    // written with are actually present. A half-configured bucket fails on the
+    // first upload, not at startup — this catches it before an examiner does.
+    canIssue = certificateStorageIsDurable() && missing.length === 0;
   } catch {
     storage = 'unknown';
   }
 
+  const storageShape = {
+    storage,
+    can_issue_certificates: canIssue,
+    ...(missing.length ? { storage_missing: missing } : {}),
+  };
+
   return NextResponse.json(
     ok
-      ? { ok: true, db: 'reachable', storage, can_issue_certificates: canIssue }
-      : { ok: false, db: 'unreachable', reason, storage, can_issue_certificates: canIssue },
+      ? { ok: true, db: 'reachable', ...storageShape }
+      : { ok: false, db: 'unreachable', reason, ...storageShape },
     { status: ok ? 200 : 503, headers: { 'cache-control': 'no-store' } }
   );
 }

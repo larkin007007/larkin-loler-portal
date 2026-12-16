@@ -310,3 +310,30 @@ export function certificateStorageIsDurable(): boolean {
   if (!deployed) return true; // nowhere it can be lost: /tmp is the intended store
   return driver() === 's3';
 }
+
+/**
+ * Which required settings are missing for the chosen driver, by name only.
+ *
+ * Driver selection alone is not enough to know a certificate can be issued:
+ * `STORAGE_DRIVER=s3` with no bucket compiles, boots, serves pages, and then
+ * throws on the first upload — by which point an examiner is standing at a
+ * forklift. This turns "s3 is configured" into "s3 is configured *and* has the
+ * five values it needs", so /api/health can answer it before that happens.
+ *
+ * Names only, never values: this is shown by an unauthenticated probe.
+ */
+export function storageConfigProblems(): string[] {
+  const env = process.env;
+  if (driver() === 'local') return []; // nothing to be missing
+
+  const missing: string[] = [];
+  for (const name of [
+    'S3_ENDPOINT',
+    'S3_BUCKET',
+    'S3_ACCESS_KEY_ID',
+    'S3_SECRET_ACCESS_KEY',
+  ]) {
+    if (!env[name]) missing.push(name);
+  }
+  return missing;
+}
