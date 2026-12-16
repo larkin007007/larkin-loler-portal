@@ -14,6 +14,8 @@ export type SessionUser = {
   email: string;
   name: string;
   role: string;
+  /** true until the user has set a password of their own. */
+  mustChange: boolean;
 };
 
 /** Internal users can see the whole organisation; customer users only their own. */
@@ -48,7 +50,7 @@ export async function authenticate(
 ): Promise<SessionUser | null> {
   return await withAuthRole(async (c) => {
     const { rows } = await c.query(
-      `SELECT id, organisation_id, customer_id, email, name, role, password_hash, status
+      `SELECT id, organisation_id, customer_id, email, name, role, password_hash, status, must_change
          FROM users WHERE email_norm = $1`,
       [email.trim().toLowerCase()]
     );
@@ -62,6 +64,7 @@ export async function authenticate(
       email: row.email,
       name: row.name,
       role: row.role,
+      mustChange: row.must_change === true,
     };
   });
 }
@@ -94,7 +97,7 @@ export async function getSession(): Promise<SessionUser | null> {
 
   return await withAuthRole(async (c) => {
     const { rows } = await c.query(
-      `SELECT u.id, u.organisation_id, u.customer_id, u.email, u.name, u.role
+      `SELECT u.id, u.organisation_id, u.customer_id, u.email, u.name, u.role, u.must_change
          FROM web_sessions s
          JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1
@@ -112,6 +115,7 @@ export async function getSession(): Promise<SessionUser | null> {
       email: row.email,
       name: row.name,
       role: row.role,
+      mustChange: row.must_change === true,
     };
   });
 }
@@ -132,6 +136,25 @@ export async function destroySession(): Promise<void> {
 
 /** The RLS context for the current user. Throws if not signed in. */
 export async function requireUser(): Promise<SessionUser> {
+  const user = await getSession();
+  if (!user) redirect('/login');
+
+  // A user created by an administrator gets a password handed over in person
+  // and `must_change = true`. Until they have set one of their own there is
+  // nowhere else they can go — the statutory records are not readable on a
+  // shared password.
+  if (user.mustChange) redirect('/account/password');
+
+  return user;
+}
+
+/**
+ * The same, but without the must-change gate.
+ *
+ * Only /account/password uses this. It has to: the gate redirects there, so a
+ * gated call from that page would redirect to itself forever.
+ */
+export async function requireUserForPasswordChange(): Promise<SessionUser> {
   const user = await getSession();
   if (!user) redirect('/login');
   return user;

@@ -77,6 +77,17 @@ export async function Shell({
           <div style={{ color: 'var(--text-muted)', fontSize: 11 }}>
             {user.role.replace(/_/g, ' ')}
           </div>
+          <Link
+            href="/account/password"
+            style={{
+              display: 'block',
+              marginTop: 10,
+              fontSize: 11,
+              color: 'var(--text-muted)',
+            }}
+          >
+            Change password
+          </Link>
           <form action={logoutAction} style={{ marginTop: 10 }}>
             <button className="btn btn-secondary btn-full" style={{ height: 32, fontSize: 12 }}>
               Sign out
