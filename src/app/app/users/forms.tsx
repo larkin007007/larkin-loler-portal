@@ -6,6 +6,7 @@ import {
   setUserRole,
   setUserStatus,
   resetUserPassword,
+  setUserSignatory,
   type UserState,
 } from './actions';
 
@@ -238,6 +239,45 @@ export function PasswordResetForm({ id }: { id: string }) {
         disabled={pending}
       >
         {pending ? '…' : 'Set'}
+      </button>
+      <Message state={state} />
+    </form>
+  );
+}
+
+export function SignatoryToggle({
+  id,
+  canSign,
+  isSelf,
+}: {
+  id: string;
+  canSign: boolean;
+  isSelf: boolean;
+}) {
+  const [state, action, pending] = useActionState<UserState, FormData>(
+    setUserSignatory,
+    EMPTY
+  );
+
+  // You cannot award the designation to yourself, so the control is disabled
+  // rather than offering a button that always fails.
+  const blocked = isSelf && !canSign;
+
+  return (
+    <form action={action} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="on" value={canSign ? 'false' : 'true'} />
+      <button
+        className="btn btn-secondary"
+        style={{ height: 30, fontSize: 12 }}
+        disabled={pending || blocked}
+        title={
+          blocked
+            ? 'Another administrator has to make this designation'
+            : undefined
+        }
+      >
+        {pending ? '…' : canSign ? 'Revoke' : 'Designate'}
       </button>
       <Message state={state} />
     </form>

@@ -2,7 +2,7 @@ import { Shell } from '@/components/Shell';
 import { requireAdmin, tenantOf } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 import { staffNav } from '@/lib/nav';
-import { CreateUserForm, RoleForm, StatusButton, PasswordResetForm } from './forms';
+import { CreateUserForm, RoleForm, StatusButton, PasswordResetForm, SignatoryToggle } from './forms';
 
 type Row = {
   id: string;
@@ -13,6 +13,7 @@ type Row = {
   customer_id: string | null;
   customer_name: string | null;
   last_login_at: string | null;
+  can_sign_certificates: boolean;
 };
 
 export default async function UsersPage() {
@@ -21,6 +22,7 @@ export default async function UsersPage() {
   const { users, customers } = await withTenant(tenantOf(user), async (c) => {
     const u = await c.query(
       `SELECT u.id, u.name, u.email, u.role, u.status, u.customer_id,
+              u.can_sign_certificates,
               cu.name AS customer_name,
               to_char(u.last_login_at,'DD Mon YYYY HH24:MI') AS last_login_at
          FROM users u
@@ -64,6 +66,7 @@ export default async function UsersPage() {
               <th>Customer</th>
               <th>Status</th>
               <th>Last sign-in</th>
+              <th>Signatory</th>
               <th>Password</th>
               <th></th>
             </tr>
@@ -103,6 +106,17 @@ export default async function UsersPage() {
                 </td>
                 <td className="mono muted">{u.last_login_at ?? 'never'}</td>
                 <td>
+                  {u.customer_id ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    <SignatoryToggle
+                      id={u.id}
+                      canSign={u.can_sign_certificates}
+                      isSelf={u.id === user.userId}
+                    />
+                  )}
+                </td>
+                <td>
                   <PasswordResetForm id={u.id} />
                 </td>
                 <td>
@@ -118,6 +132,14 @@ export default async function UsersPage() {
         Suspending an account signs that user out immediately and keeps the
         account and its audit trail. Only a platform administrator can create or
         promote another platform administrator.
+      </p>
+      <p className="muted" style={{ marginTop: 8, fontSize: 12 }}>
+        A <strong>signatory</strong> is the member of staff whose name prints in
+        the &ldquo;Approved by&rdquo; field of a certificate — a designation an
+        administrator sets here, and one that only another administrator can
+        grant. It confers no other permission, and a customer user can never hold
+        it. The examiner whose name also appears on the certificate is the person
+        who carried out the examination, taken from the examination record.
       </p>
     </Shell>
   );

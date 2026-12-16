@@ -243,3 +243,89 @@ export async function resetUserPassword(
   revalidatePath('/app/users');
   return { ok: 'Password set. Existing sessions were signed out.' };
 }
+
+/**
+ * Designate (or un-designate) a member of staff as a certificate signatory.
+ *
+ * This is the name that will print in the "Approved by" field of a report of
+ * thorough examination. It is a designation, not a role: it grants no
+ * permission to approve anything, and an administrator still presses Approve.
+ * What it does is make the printed name a deliberate decision by the
+ * organisation rather than whoever happened to be at a keyboard.
+ *
+ * The database holds the real rules (migration 010):
+ *   - signatory_must_be_staff  — a customer user can never be a signatory
+ *   - users_self_service_only  — nobody can award it to themselves
+ *   - a suspended account loses it automatically
+ * The checks here only turn a 42501/23514 into a readable sentence.
+ */
+export async function setUserSignatory(
+  _prev: UserState,
+  formData: FormData
+): Promise<UserState> {
+  const id = String(formData.get('id') ?? '');
+  const on = String(formData.get('on') ?? '') === 'true';
+  if (!id) return { error: 'Missing user.' };
+
+  const user = await requireAdmin();
+  if (on && id === user.userId) {
+    return {
+      error: 'Another administrator has to make this designation — you cannot make yourself a signatory.',
+    };
+  }
+
+  // Give a readable message for the staff-only rule before the CHECK throws.
+  const row = await withTenant(tenantOf(user), async (c) => {
+    const { rows } = await c.query(
+      `SELECT role, status, name, can_sign_certificates FROM users WHERE id = $1`,
+      [id]
+    );
+    return rows[0] as
+      | { role: string; status: string; name: string; can_sign_certificates: boolean }
+      | undefined;
+  });
+  if (!row) return { error: 'That user could not be found.' };
+  if (on && (CUSTOMER_ROLES as readonly string[]).includes(row.role)) {
+    return { error: 'A customer user cannot be a certificate signatory — the signatory must be a member of staff.' };
+  }
+  if (on && row.status !== 'active') {
+    return { error: 'Only an active account can be a certificate signatory.' };
+  }
+
+  try {
+    await withTenant(tenantOf(user), async (c) => {
+      await c.query(
+        `UPDATE users SET can_sign_certificates = $1 WHERE id = $2`,
+        [on, id]
+      );
+      await c.query(
+        `INSERT INTO audit_events (organisation_id, actor_user_id, action,
+                                   entity_type, entity_id, detail, outcome)
+         VALUES ($1, $2, $3, 'user', $4, $5, 'ok')`,
+        [
+          user.organisationId,
+          user.userId,
+          on ? 'user.signatory_granted' : 'user.signatory_revoked',
+          id,
+          row.name,
+        ]
+      );
+    });
+  } catch (err) {
+    const e = err as { code?: string; message?: string };
+    if (e.code === '42501') {
+      return { error: 'Your role is not permitted to do that.' };
+    }
+    if (e.code === '23514') {
+      return { error: 'A customer user cannot be a certificate signatory.' };
+    }
+    return { error: 'The designation could not be changed.' };
+  }
+
+  revalidatePath('/app/users');
+  return {
+    ok: on
+      ? `${row.name} may now be named as the approving signatory on a certificate.`
+      : `${row.name} is no longer a certificate signatory.`,
+  };
+}
