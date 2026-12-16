@@ -12,6 +12,7 @@ export function staffNav(user: SessionUser): { href: string; label: string }[] {
   const admin = isAdmin(user.role);
   return [
     { href: '/app', label: 'Asset register' },
+    { href: '/app/due', label: 'Due & overdue' },
     { href: '/app/examine', label: 'Capture examination' },
     { href: '/app/queue', label: 'Upload queue' },
     { href: '/app/inspections', label: 'Awaiting approval' },
