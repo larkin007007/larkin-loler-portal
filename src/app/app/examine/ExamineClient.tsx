@@ -46,7 +46,11 @@ const EXAM_TYPES = [
   'In-service inspection',
 ];
 
-export function ExamineClient() {
+export function ExamineClient({
+  initialAssetId,
+}: {
+  initialAssetId?: string;
+} = {}) {
   // NOTE: offlineDb() is NOT called here. A client component still renders once
   // on the server, where indexedDB does not exist — calling it at render time
   // throws "offlineDb() is browser-only" and the whole route 500s. It is
@@ -127,6 +131,8 @@ export function ExamineClient() {
         // nothing to restore: start a new draft id straight away so that the
         // very first keystroke has somewhere to land
         setDraftUuid(newClientUuid());
+        // arrived from "Examine this equipment now" — pre-pick the asset.
+        if (initialAssetId) setAssetId(initialAssetId);
       }
 
       const pending = await countPending();

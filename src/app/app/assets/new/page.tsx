@@ -1,5 +1,5 @@
 import { Shell } from '@/components/Shell';
-import { requireAdmin, tenantOf } from '@/lib/auth';
+import { requireStaff, tenantOf } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 import { staffNav } from '@/lib/nav';
 import { CreateAssetForm } from '../form';
@@ -13,7 +13,9 @@ import { CreateAssetForm } from '../form';
  * that would fail on submit.
  */
 export default async function NewAssetPage() {
-  const user = await requireAdmin();
+  // Every staff role may add an asset (migration 014). An examiner needs this
+  // most: they are the one standing in front of the equipment.
+  const user = await requireStaff();
 
   const { customers, sites } = await withTenant(tenantOf(user), async (c) => {
     const cu = await c.query(`SELECT id, name FROM customers ORDER BY name`);
@@ -25,7 +27,7 @@ export default async function NewAssetPage() {
   });
 
   return (
-    <Shell nav={staffNav(user)} title="Add asset" scope="admin">
+    <Shell nav={staffNav(user)} title="Add asset" scope={user.role === 'examiner' ? 'examiner' : 'admin'}>
       <h1 style={{ fontSize: 26, fontWeight: 700, margin: '0 0 6px' }}>
         Add asset
       </h1>

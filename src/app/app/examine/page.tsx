@@ -13,8 +13,15 @@ import { ExamineClient } from './ExamineClient';
  * authenticated), but the FORM ITSELF is a client component that reads and
  * writes IndexedDB only. Once the page has loaded, the network is optional.
  */
-export default async function ExaminePage() {
+export default async function ExaminePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ asset?: string }>;
+}) {
   const user = await requireStaff();
+  // Reached from "Examine this equipment now", or straight after an examiner
+  // adds an asset. Preselect so they do not have to find it again in a list.
+  const { asset: initialAssetId } = await searchParams;
   const admin = isAdmin(user.role);
 
   const nav = [
@@ -27,7 +34,7 @@ export default async function ExaminePage() {
 
   return (
     <Shell nav={nav} title="Capture examination" scope={admin ? 'admin' : 'examiner'}>
-      <ExamineClient />
+      <ExamineClient initialAssetId={initialAssetId} />
     </Shell>
   );
 }
