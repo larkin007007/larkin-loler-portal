@@ -28,15 +28,23 @@ type Config = {
 };
 
 /** Turn the driver's error code into something a human can act on. */
-function advice(code: string): string {
+function advice(code: string, bucketStep?: string): string {
+  if (code.includes('AccessDenied')) {
+    // The bucket probe distinguishes the two causes of a 403 on a write.
+    if (bucketStep && bucketStep !== 'ok' && bucketStep.includes('AccessDenied')) {
+      return 'The bucket name does not match, or the token is scoped to a different bucket. Check S3_BUCKET is exactly the name R2 shows — spelling included.';
+    }
+    if (bucketStep === 'ok') {
+      return 'The bucket is found and readable, so the name is right — the token just lacks permission to write. Edit the R2 token: it needs Object Read & Write, and must be scoped to this bucket.';
+    }
+    return 'The token is valid but not allowed to write here — re-check that it has Object Read & Write and is scoped to this bucket.';
+  }
   if (code.includes('SignatureDoesNotMatch'))
     return 'The secret key does not match the access key ID — re-copy both from the R2 token, and check for a trailing space.';
   if (code.includes('InvalidAccessKeyId'))
     return 'The access key ID is not recognised — it was probably copied incompletely.';
   if (code.includes('NoSuchBucket'))
     return 'The bucket name does not match. It must be exactly what R2 shows.';
-  if (code.includes('AccessDenied'))
-    return 'The token is valid but not allowed to write here — re-check that it has Object Read & Write and is scoped to this bucket.';
   if (code.includes('ENOTFOUND') || code.includes('ECONNREFUSED'))
     return 'The endpoint address is wrong — check S3_ENDPOINT is the account URL with no bucket name and no trailing slash.';
   if (code.includes('not found'))
@@ -96,7 +104,7 @@ export function StorageCheckButton() {
                 {result.steps[result.failed_at]}
               </p>
               <p className="muted" style={{ margin: '6px 0 0' }}>
-                {advice(result.steps[result.failed_at] ?? '')}
+                {advice(result.steps[result.failed_at] ?? '', result.steps.bucket)}
               </p>
             </>
           )}
@@ -105,6 +113,10 @@ export function StorageCheckButton() {
             driver {result.config.driver}
             {result.config.missing_settings.length > 0 &&
               ` · missing ${result.config.missing_settings.join(', ')}`}
+            {' · '}
+            {Object.entries(result.steps)
+              .map(([k, v]) => `${k}: ${v}`)
+              .join(' | ')}
           </p>
         </div>
       )}

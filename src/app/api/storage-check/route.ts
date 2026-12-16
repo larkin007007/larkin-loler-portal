@@ -5,6 +5,7 @@ import {
   storageIsEphemeral,
   certificateStorageIsDurable,
   storageConfigProblems,
+  storageBucketProbe,
 } from '@/lib/storage';
 
 export const runtime = 'nodejs';
@@ -51,6 +52,11 @@ export async function POST() {
 
   const store = objectStore();
   const steps: Record<string, string> = {};
+
+  // 0. can the credentials see the bucket at all? This separates "wrong bucket
+  //    name" from "token has no write permission" — a 403 on the put cannot.
+  const probe = await storageBucketProbe();
+  steps.bucket = probe.code;
 
   // 1. put
   try {

@@ -163,6 +163,26 @@ class S3Store implements ObjectStore {
     return this.client;
   }
 
+  /**
+   * The configured client, for a diagnostic that is not an ObjectStore
+   * operation (HeadBucket). Keeping it here means the probe uses exactly the
+   * same endpoint, credentials and checksum settings as a real write.
+   */
+  clientForProbe() {
+    // s3() is async only because it lazily imports the SDK; the probe awaits
+    // storageBucketProbe() which awaits this through the same path, so a
+    // synchronous return of the cached client is only safe after first use.
+    // To keep it simple and correct, kick off construction if needed and
+    // return a thin wrapper that awaits s3() before sending.
+    return {
+      send: async (command: unknown) => {
+        const client = await this.s3();
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        return client.send(command as any);
+      },
+    };
+  }
+
   private partKey(key: string) {
     return `${key}.part`;
   }
@@ -346,4 +366,37 @@ export function storageConfigProblems(): string[] {
     if (!env[name]) missing.push(name);
   }
   return missing;
+}
+
+/**
+ * Can the configured credentials see the configured bucket at all?
+ *
+ * R2 answers `AccessDenied` (403) to a PutObject for two quite different
+ * reasons, and the write error alone cannot tell them apart:
+ *
+ *   - the bucket name is wrong, so a token scoped to the real bucket cannot
+ *     see this one;   or
+ *   - the token has no write permission.
+ *
+ * A HeadBucket separates them. If it succeeds the bucket exists and the name
+ * is right, so the problem is the token's permissions. If it fails the naming
+ * is wrong (or the token is scoped elsewhere entirely).
+ *
+ * Returns a code, never a message — the caller is an authenticated-but-possibly
+ * -unauthorised endpoint.
+ */
+export async function storageBucketProbe(): Promise<{ ok: boolean; code: string }> {
+  if (driver() !== 's3') return { ok: false, code: 'local_driver' };
+  if (storageConfigProblems().length > 0) return { ok: false, code: 'not_configured' };
+
+  try {
+    const { HeadBucketCommand } = await import('@aws-sdk/client-s3');
+    const bucket = (process.env.S3_BUCKET ?? '').trim();
+    const client = new S3Store().clientForProbe();
+    await client.send(new HeadBucketCommand({ Bucket: bucket }));
+    return { ok: true, code: 'ok' };
+  } catch (err) {
+    const e = err as { Code?: string; code?: string; name?: string };
+    return { ok: false, code: String(e?.Code ?? e?.code ?? e?.name ?? 'unknown') };
+  }
 }
