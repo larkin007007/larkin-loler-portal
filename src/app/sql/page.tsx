@@ -153,13 +153,18 @@ export default function SqlPage() {
         }}
       >
         <strong style={{ fontSize: 17 }}>
-          ✅ DATABASE DEPLOYMENT VERIFIED — 11 of 11 checks PASS
+          ✅ DATABASE DEPLOYMENT VERIFIED — configuration AND behaviour
         </strong>
         <p style={{ margin: '10px 0' }}>
           <code>verify-all.sql</code> returned{' '}
           <strong>ALL 11 CHECKS PASSED, 0 failures</strong>, with{' '}
-          <code>can_login: loler_connector</code>. Here is what that actually
-          proves, with the numbers from your run:
+          <code>can_login: loler_connector</code>. Then{' '}
+          <code>prove-isolation-editor.sql</code> returned{' '}
+          <strong>ALL 6 CHECKS PASSED</strong> with{' '}
+          <code>current_user = loler_app</code> and every count <strong>0</strong>{' '}
+          — zero rows visible to the app role with no tenant context, which is
+          the security property itself. Here is what the two runs prove, with
+          the numbers:
         </p>
         <ul style={{ margin: '10px 0 10px 18px', padding: 0, lineHeight: 1.7 }}>
           <li>
@@ -185,6 +190,14 @@ export default function SqlPage() {
           <li>
             <strong>19 policies</strong> across 17 tables and{' '}
             <strong>5 append-only / guard triggers</strong> are in place.
+          </li>
+          <li>
+            <strong>Behaviour:</strong> as <code>loler_app</code> with no tenant
+            context, <code>assets</code>, <code>inspections</code>,{' '}
+            <code>customers</code>, <code>documents</code>,{' '}
+            <code>users</code> and <em>both views</em> all return{' '}
+            <strong>0 rows</strong>. Deny-by-default is in force, not just
+            configured.
           </li>
         </ul>
         <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
