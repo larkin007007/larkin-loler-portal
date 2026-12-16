@@ -5,8 +5,64 @@ import { redirect } from 'next/navigation';
 import { randomBytes } from 'node:crypto';
 import { requireAdmin, requireStaff, tenantOf } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
+import { storeAssetPhoto, type PhotoAsset } from '@/lib/photo-store';
 
 export type AssetState = { error?: string; ok?: string };
+
+/**
+ * A photograph against a piece of equipment.
+ *
+ * Spec Ch.11 gives an examiner "upload photos" as a right, and migration 014
+ * lets an examiner add an asset — so the person recording the kit is the same
+ * person who should photograph it. There is no admin gate here for that reason:
+ * the database policy on `documents` is the control (Ch.13), and this only
+ * turns a refusal into a readable sentence.
+ *
+ * The browser has already downscaled the image (photo.client.ts). This action
+ * re-verifies the bytes rather than trusting that, and stores them under the
+ * asset's namespace.
+ */
+export async function uploadAssetPhoto(
+  _prev: AssetState,
+  formData: FormData
+): Promise<AssetState> {
+  const user = await requireStaff();
+
+  const assetId = String(formData.get('assetId') ?? '');
+  const file = formData.get('photo');
+
+  if (!assetId || !/^[0-9a-f-]{36}$/i.test(assetId)) {
+    return { error: 'Missing asset.' };
+  }
+  if (!(file instanceof File) || file.size === 0) {
+    return { error: 'Choose or take a photograph first.' };
+  }
+
+  // The asset must be this tenant's. RLS makes a foreign one invisible, so an
+  // empty result means "not yours or not there" and the two are not
+  // distinguished (Ch.13).
+  const asset = await withTenant(tenantOf(user), async (c) => {
+    const { rows } = await c.query(
+      `SELECT id, customer_id, organisation_id, asset_tag
+         FROM assets WHERE id = $1 AND deleted_at IS NULL`,
+      [assetId]
+    );
+    return rows[0] as PhotoAsset | undefined;
+  });
+  if (!asset) return { error: 'That asset could not be found.' };
+
+  const result = await storeAssetPhoto(
+    { userId: user.userId, organisationId: user.organisationId },
+    tenantOf(user),
+    asset,
+    file
+  );
+  if ('error' in result) return { error: result.error };
+
+  revalidatePath(`/app/assets/${assetId}`);
+  revalidatePath('/app/documents');
+  return { ok: `Photograph added to ${asset.asset_tag}.` };
+}
 
 /**
  * A public token: 22 hex characters, from 11 random bytes.
@@ -162,6 +218,31 @@ export async function createAsset(
   revalidatePath('/app');
   revalidatePath('/app/assets');
 
+  // The photograph, if one was chosen. The asset exists by now, so the photo has
+  // an owner; a failure here must not undo the record, because the equipment is
+  // real whether or not its picture uploaded. Say so in the message instead.
+  let photoNote = '';
+  const photo = formData.get('photo');
+  if (photo instanceof File && photo.size > 0) {
+    const stored = await storeAssetPhoto(
+      { userId: user.userId, organisationId: user.organisationId },
+      tenantOf(user),
+      {
+        id: created.id,
+        customer_id: customerId,
+        organisation_id: user.organisationId,
+        asset_tag: assetTag,
+      },
+      photo
+    );
+    if ('error' in stored) {
+      photoNote = ` The photograph was not saved: ${stored.error}`;
+    } else {
+      photoNote = ' Photograph added.';
+    }
+    revalidatePath(`/app/assets/${created.id}`);
+  }
+
   // An examiner who has just recorded a piece of equipment is standing in front
   // of it. Send them straight into the examination rather than back to a
   // register they then have to read the asset out of. Larkin, 16 Dec 2026:
@@ -170,7 +251,9 @@ export async function createAsset(
   if (user.role === 'examiner') {
     redirect(`/app/examine?asset=${created.id}`);
   }
-  redirect(`/app/assets/${created.id}`);
+  redirect(
+    `/app/assets/${created.id}${photoNote ? `?photo=${photoNote.includes('not saved') ? 'failed' : 'ok'}` : ''}`
+  );
 }
 
 /**

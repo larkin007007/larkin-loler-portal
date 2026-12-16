@@ -1,7 +1,8 @@
 'use client';
 
-import { useActionState, useState } from 'react';
+import { useActionState, useState, useTransition } from 'react';
 import { createAsset, rotatePublicToken, type AssetState } from './actions';
+import { PhotoPicker } from './photo-picker';
 
 const EMPTY: AssetState = {};
 
@@ -45,13 +46,28 @@ export function CreateAssetForm({
   customers: { id: string; name: string }[];
   sites: { id: string; name: string; customer_id: string }[];
 }) {
-  const [state, action, pending] = useActionState<AssetState, FormData>(
+  const [state, dispatch, pending] = useActionState<AssetState, FormData>(
     createAsset,
     EMPTY
   );
+  const [submitting, startTransition] = useTransition();
   const [customerId, setCustomerId] = useState('');
+  // The photograph is resized in the browser and then rides along in the same
+  // submission as the asset, so one round trip records the kit and its picture.
+  const [photo, setPhoto] = useState<File | null>(null);
 
+  const busy = pending || submitting;
   const visibleSites = sites.filter((s) => s.customer_id === customerId);
+
+  // A file input cannot be given a File programmatically in a way that survives
+  // every mobile browser, so the FormData is built here instead: the fields the
+  // form owns are read from the DOM and the processed photo is appended.
+  function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    if (photo) fd.set('photo', photo);
+    startTransition(() => dispatch(fd));
+  }
 
   if (customers.length === 0) {
     return (
@@ -66,7 +82,7 @@ export function CreateAssetForm({
   }
 
   return (
-    <form action={action}>
+    <form onSubmit={submit}>
       <div
         style={{
           display: 'grid',
@@ -80,7 +96,7 @@ export function CreateAssetForm({
             id="a-customer"
             name="customerId"
             required
-            disabled={pending}
+            disabled={busy}
             value={customerId}
             onChange={(e) => setCustomerId(e.target.value)}
           >
@@ -98,7 +114,7 @@ export function CreateAssetForm({
           <select
             id="a-site"
             name="siteId"
-            disabled={pending || !customerId || visibleSites.length === 0}
+            disabled={busy || !customerId || visibleSites.length === 0}
           >
             <option value="">
               {customerId && visibleSites.length === 0
@@ -120,7 +136,7 @@ export function CreateAssetForm({
             name="assetTag"
             required
             maxLength={64}
-            disabled={pending}
+            disabled={busy}
             placeholder="e.g. FLT-002"
           />
         </div>
@@ -131,14 +147,14 @@ export function CreateAssetForm({
             id="a-description"
             name="description"
             required
-            disabled={pending}
+            disabled={busy}
             placeholder="e.g. Forklift truck, 2.5t"
           />
         </div>
 
         <div className="field">
           <label htmlFor="a-serial">Serial number (optional)</label>
-          <input id="a-serial" name="serialNumber" disabled={pending} />
+          <input id="a-serial" name="serialNumber" disabled={busy} />
         </div>
 
         <div className="field">
@@ -146,7 +162,7 @@ export function CreateAssetForm({
           <input
             id="a-category"
             name="category"
-            disabled={pending}
+            disabled={busy}
             placeholder="e.g. lifting accessory"
           />
         </div>
@@ -156,7 +172,7 @@ export function CreateAssetForm({
           <input
             id="a-class"
             name="equipmentClass"
-            disabled={pending}
+            disabled={busy}
             placeholder="e.g. FLT"
           />
         </div>
@@ -168,9 +184,17 @@ export function CreateAssetForm({
             name="swlKg"
             type="number"
             min={1}
-            disabled={pending}
+            disabled={busy}
           />
         </div>
+      </div>
+
+      <div style={{ marginTop: 14, maxWidth: 520 }}>
+        <PhotoPicker
+          onPick={setPhoto}
+          disabled={busy}
+          hint="A photograph helps identify the equipment on the register. It is staff-only — it never appears on the public label page."
+        />
       </div>
 
       <p className="muted" style={{ marginTop: 10, fontSize: 12 }}>
@@ -181,9 +205,9 @@ export function CreateAssetForm({
       <button
         className="btn btn-primary"
         style={{ marginTop: 14 }}
-        disabled={pending}
+        disabled={busy}
       >
-        {pending ? 'Adding…' : 'Add asset'}
+        {busy ? 'Adding…' : 'Add asset'}
       </button>
       <Message state={state} />
     </form>

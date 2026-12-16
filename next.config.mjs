@@ -1,6 +1,14 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
+  experimental: {
+    // A photograph rides along in the same server action as the asset, and the
+    // default 1 MB body limit is smaller than a phone photo before the browser
+    // pipeline has resized it. photo.client.ts downscales to 2000px (roughly
+    // 300 KB), and src/lib/photo-store.ts refuses anything over 8 MB, so this
+    // ceiling is the outer gate rather than the control.
+    serverActions: { bodySizeLimit: '12mb' },
+  },
   async headers() {
     return [
       {
