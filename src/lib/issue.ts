@@ -34,6 +34,22 @@ export type IssueOutcome =
   | { ok: true; documentId: string; reference: string; bytes: number; status: string }
   | { ok: false; reason: string };
 
+/**
+ * Server-side note when something fails in a way the page can only summarise.
+ *
+ * console.error in production lands in the Vercel function log, which is the
+ * only place an operator can see why. The page gets a code, never the message:
+ * an S3 error names the bucket, the key and the endpoint.
+ */
+function debugIssue(what: string, fields: Record<string, unknown>): void {
+  console.error(
+    `[issue] ${what} ` +
+      Object.entries(fields)
+        .map(([k, v]) => `${k}=${String(v)}`)
+        .join(' ')
+  );
+}
+
 /** Derive the register status from a pass and a due date. */
 export function statusFor(nextDueAt: Date, now = new Date()): string {
   const due = new Date(Date.UTC(
@@ -193,7 +209,26 @@ export async function issueCertificate(
   // different object rather than a silent replacement of an issued record.
   const storageKey = `${info.organisation_id}/${info.customer_id}/certificate-${info.id}.pdf`;
   const store = objectStore();
-  await store.finalise(storageKey, rendered.bytes);
+
+  // Bytes first, row second (Ch.14 rule 7). If the put fails there is nothing
+  // to roll back — but it must not escape as an unhandled throw, because that
+  // shows the examiner a bare "This page couldn't load" with no idea whether
+  // anything was recorded. Nothing was: say so, and leave the examination in
+  // the queue where it can be recovered.
+  try {
+    await store.finalise(storageKey, rendered.bytes);
+  } catch (err) {
+    // Classify only. The raw S3 message can name the bucket, the key and the
+    // account endpoint; it belongs in the server log, not on a page.
+    const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+    const code = e?.Code ?? e?.name ?? 'unknown';
+    const status = e?.$metadata?.httpStatusCode;
+    debugIssue('storage_put_failed', { code, status });
+    return {
+      ok: false,
+      reason: `storage_unavailable:${code}${status ? `:${status}` : ''}`,
+    };
+  }
 
   // ------------------------------------------------------------ the rows ---
   try {

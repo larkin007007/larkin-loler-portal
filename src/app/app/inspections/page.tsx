@@ -147,7 +147,9 @@ export default async function InspectionsPage({ searchParams }: Props) {
                   ? 'Another administrator approved it at the same moment.'
                   : flash.issue === 'storage_not_persistent'
                     ? 'File storage is not configured for a live deployment, so the certificate’s bytes could not be kept. Nothing was written and the examination is still waiting.'
-                    : `Reason: ${flash.issue}`}
+                    : flash.issue.startsWith('storage_unavailable')
+                      ? 'The object store refused the write, so no certificate bytes were saved. Nothing was recorded and the examination is still waiting. Open Documents → Test storage to see which setting is wrong.'
+                      : `Reason: ${flash.issue}`}
           </span>
         </div>
       )}

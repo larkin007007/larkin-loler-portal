@@ -131,7 +131,10 @@ class S3Store implements ObjectStore {
   private bucket: string;
 
   constructor() {
-    this.bucket = process.env.S3_BUCKET ?? '';
+    // Trim: a value pasted into a web form very often carries a trailing
+    // newline or space. AWS signs the raw string, so a stray \n produces
+    // SignatureDoesNotMatch — which looks like a wrong key, not a stray byte.
+    this.bucket = (process.env.S3_BUCKET ?? '').trim();
     if (!this.bucket) {
       throw new Error('S3_BUCKET is not set but STORAGE_DRIVER=s3');
     }
@@ -141,13 +144,20 @@ class S3Store implements ObjectStore {
     if (!this.client) {
       const { S3Client } = await import('@aws-sdk/client-s3');
       this.client = new S3Client({
-        region: process.env.S3_REGION ?? 'auto',
-        endpoint: process.env.S3_ENDPOINT,
+        region: (process.env.S3_REGION ?? 'auto').trim(),
+        endpoint: (process.env.S3_ENDPOINT ?? '').trim() || undefined,
         credentials: {
-          accessKeyId: process.env.S3_ACCESS_KEY_ID ?? '',
-          secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? '',
+          accessKeyId: (process.env.S3_ACCESS_KEY_ID ?? '').trim(),
+          secretAccessKey: (process.env.S3_SECRET_ACCESS_KEY ?? '').trim(),
         },
         forcePathStyle: true, // R2 and MinIO both need this
+
+        // AWS SDK 3.699+ adds a CRC32 checksum header to PutObject by default
+        // (WHEN_SUPPORTED). R2 does not accept it on every path, and the
+        // failure is an opaque 400. WHEN_REQUIRED sends a checksum only when
+        // the operation demands one — which PutObject does not.
+        requestChecksumCalculation: 'WHEN_REQUIRED',
+        responseChecksumValidation: 'WHEN_REQUIRED',
       });
     }
     return this.client;
