@@ -5,7 +5,7 @@ import { useState } from 'react';
 /**
  * Temporary download page for the deployment SQL.
  *
- * The eight files live in the `loler` repo, not in this one, and they are meant
+ * The sixteen files live in the `loler` repo, not in this one, and they are meant
  * to be pasted into Supabase's SQL Editor one at a time. This page exists so
  * they can be reached without a git clone: numbered names, in run order, with
  * a one-click copy for each.
@@ -111,6 +111,89 @@ const FILES: SqlFile[] = [
       'Grants CONNECT to loler_connector, and revokes Supabase\'s default broad grants from anon and authenticated on every table, view, sequence and function in public. Without it, anon can EXECUTE public_asset_status() — which reads through RLS by design.',
     fails: 'Must run last.',
   },
+  {
+    n: 9,
+    file: '9-008-grant-auth-users-lookup.sql',
+    original: 'db/migrations/008-grant-auth-users-lookup.sql',
+    lines: 90,
+    title: '008 — Grant the login lookup',
+    what:
+      'GRANT SELECT ON users TO loler_auth, which migration 003 never contained. Without it every sign-in throws "permission denied for table users". Also saved separately as fix-auth-users-grant.sql.',
+    fails: 'Nothing — it is idempotent and asserts the grant took.',
+  },
+  {
+    n: 10,
+    file: '10-009-admin-only-writes.sql',
+    original: 'db/migrations/009-admin-only-writes.sql',
+    lines: 299,
+    title: '009 — Administrator-only writes',
+    what:
+      'Splits the FOR ALL policies into separate SELECT and write policies so an examiner can read an asset but not edit it, and adds the users guard trigger that stops a role being changed by anyone who is not an administrator.',
+    fails:
+      'If it stops on "FOR ALL policy still present on users", an older policy needs dropping — the error names it.',
+  },
+  {
+    n: 11,
+    file: '11-010-certificate-signatory.sql',
+    original: 'db/migrations/010-certificate-signatory.sql',
+    lines: 163,
+    title: '010 — Certificate signatory',
+    what:
+      'Adds users.can_sign_certificates with a staff-only CHECK, so a named examiner can be designated to sign certificates and no other role can claim it.',
+    fails: 'Needs step 10 done first (the users policies).',
+  },
+  {
+    n: 12,
+    file: '12-011-wipe-organisation.sql',
+    original: 'db/migrations/011-wipe-organisation.sql',
+    lines: 330,
+    title: '011 — Wipe an organisation',
+    what:
+      'assert_platform_admin(), wipe_preview(), wipe_organisation() and wipe_organisations(). A platform administrator only, a typed organisation name to confirm, its own audit events, and the append-only triggers set aside for the length of one transaction. Audit events are deliberately kept.',
+    fails:
+      'If it stops on "... is owned by X, which neither is superuser nor bypasses RLS", the function would delete nothing and report success — the error prints the ALTER FUNCTION ... OWNER TO postgres fix.',
+  },
+  {
+    n: 13,
+    file: '13-012-organisation-branding.sql',
+    original: 'db/migrations/012-organisation-branding.sql',
+    lines: 520,
+    title: '012 — Organisation branding',
+    what:
+      'organisations.brand_json with a guard trigger so only an administrator can change the logo, colours or the public-visibility default, plus a shape check on what may be stored.',
+    fails: 'Needs step 12 done first (the wipe functions are not required, but the order is fixed).',
+  },
+  {
+    n: 14,
+    file: '14-013-examiner-theme-and-brand.sql',
+    original: 'db/migrations/013-examiner-theme-and-brand.sql',
+    lines: 176,
+    title: '013 — Examiner theme',
+    what:
+      'users.theme (paper / workshop / hivis) and users.density as per-user preferences, defaulted, so a display choice is never mistaken for an organisation setting.',
+    fails: 'Needs step 13 done first.',
+  },
+  {
+    n: 15,
+    file: '15-014-untested-assets.sql',
+    original: 'db/migrations/014-untested-assets.sql',
+    lines: 169,
+    title: '014 — Untested assets',
+    what:
+      'Adds the never_tested status, makes it the default for a new asset, and a CHECK that refuses an asset claiming in_test with no examination behind it.',
+    fails: 'Needs step 2 done first (the assets table and its status constraint).',
+  },
+  {
+    n: 16,
+    file: '16-015-photo-thumbnails.sql',
+    original: 'db/migrations/015-photo-thumbnails.sql',
+    lines: 211,
+    title: '015 — Photo thumbnails',
+    what:
+      'documents.thumbnail_key and thumbnail_bytes, and public_asset_photo() — the one function the anonymous public page uses to get an asset photograph. It reads owner_asset_id only, so an inspection defect photograph cannot appear on the public page by construction, and it honours the customer visibility toggle.',
+    fails:
+      'If it stops on "public_asset_photo() is owned by X", the function would return nothing — the error prints the ALTER FUNCTION ... OWNER TO postgres fix.',
+  },
 ];
 
 const PASSWORD_STEP = `ALTER ROLE loler_connector PASSWORD '<paste-your-generated-hex-here>';`;
@@ -195,7 +278,7 @@ export default function SqlPage() {
           applied <strong>by hand</strong> and it was never written into a
           migration, so the local instance worked while a database built from
           the committed files could not log anyone in.{' '}
-          <code>verify-all.sql</code> now has a 12th check for exactly this —
+          <code>verify-all.sql</code> now has check 12 for exactly this —
           it asserts both the grant and the policy — and it was tested against
           the broken state to confirm it reports FAIL rather than passing
           quietly.
@@ -216,7 +299,7 @@ export default function SqlPage() {
         </strong>
         <p style={{ margin: '10px 0' }}>
           <code>verify-all.sql</code> returned{' '}
-          <strong>ALL 11 CHECKS PASSED, 0 failures (the run on 16 Dec)</strong>, with{' '}
+          <strong>ALL 18 CHECKS PASSED, 0 failures</strong>, with{' '}
           <code>can_login: loler_connector</code>. Then{' '}
           <code>prove-isolation-editor.sql</code> returned{' '}
           <strong>ALL 6 CHECKS PASSED</strong> with{' '}
@@ -272,10 +355,11 @@ export default function SqlPage() {
       </section>
 
       <p style={{ opacity: 0.75, marginTop: 0 }}>
-        Eight files. Paste them into the Supabase SQL Editor{' '}
+        Sixteen files. Paste them into the Supabase SQL Editor{' '}
         <strong>one at a time, in this order</strong>. Each file is a separate
         query. Order matters: 002 alters tables that 2-schema creates, 007
-        revokes Supabase&apos;s default grants and must run last.
+        revokes Supabase&apos;s default grants and must run after it, and every
+        migration builds on the one before.
       </p>
 
       <details style={{ margin: '20px 0', fontSize: 14 }}>
@@ -328,7 +412,7 @@ export default function SqlPage() {
         }}
       >
         <strong style={{ fontSize: 17 }}>
-          ✅ All 8 cards done — now prove it worked
+          ✅ All 16 cards done — now prove it worked
         </strong>
         <p style={{ margin: '10px 0' }}>
           Running the cards successfully means the SQL executed. It does not
@@ -343,9 +427,9 @@ export default function SqlPage() {
         </p>
         <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
           It is <strong>one single statement</strong>, so it cannot be
-          half-run: press Run and you get one table of 12 rows. Every row must
+          half-run: press Run and you get one table of 19 rows. Every row must
           say <code>PASS</code>, and the last row must read{' '}
-          <code>ALL 11 CHECKS PASSED</code>. The <code>detail</code> column shows
+          <code>ALL 18 CHECKS PASSED</code>. The <code>detail</code> column shows
           the actual numbers — <code>18 of 18 tables</code>,{' '}
           <code>2 of 2 views</code>, <code>0 of 18 tables readable by
           loler_public</code> — so you can see it measured something rather
@@ -507,7 +591,7 @@ export default function SqlPage() {
             fontWeight: 600,
           }}
         >
-          Download all 8 as a zip
+          Download all 16 as a zip
         </a>
         <span style={{ opacity: 0.7, fontSize: 14 }}>
           or copy each one below

@@ -53,7 +53,8 @@ cp "$SQL_SRC/db/migrations/008-grant-auth-users-lookup.sql" \
    "$OUT/fix-auth-users-grant.sql"
 
 i=3
-for f in "$SQL_SRC"/db/migrations/00*.sql; do
+# Was 00*.sql, which silently stopped at 009 and left 010+ out of the mirror.
+for f in "$SQL_SRC"/db/migrations/0*.sql; do
   base="$(basename "$f")"          # e.g. 002-approval-and-visibility.sql
   cp "$f" "$OUT/${i}-${base}"
   i=$((i + 1))
