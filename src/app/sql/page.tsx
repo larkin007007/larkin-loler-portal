@@ -334,6 +334,35 @@ export default function SqlPage() {
           file</strong> — if you highlight one line, the role switch never
           happens and row 1 will say <code>current_user = postgres</code>.
         </p>
+        <p
+          style={{
+            margin: '10px 0',
+            fontSize: 14,
+            padding: 12,
+            borderRadius: 8,
+            border: '1px solid rgba(200,30,30,0.45)',
+            background: 'rgba(200,30,30,0.06)',
+          }}
+        >
+          <strong>
+            ⚠ Do not run the <code>BEGIN; SET LOCAL ROLE …</code> lines on their
+            own.
+          </strong>{' '}
+          They are the mechanism inside this file, not a step. Run alone they
+          open a transaction and leave it open with the connection switched to{' '}
+          <code>loler_app</code> — the role that sees nothing. Your next query
+          in that tab then returns zero rows with no error at all, and{' '}
+          <code>verify-all.sql</code> reports <code>0 of 15 tables</code>{' '}
+          instead of <code>0 of 18</code> because{' '}
+          <code>has_table_privilege()</code> skips objects the current role
+          cannot see.
+          <br />
+          <br />
+          Every file on this page now opens with <code>RESET ROLE;</code> so a
+          connection left in that state heals itself — but the clean fix is to
+          press <strong>+</strong> for a fresh query tab and run{' '}
+          <a href="/sql/prove-isolation-editor.sql">the whole file</a>.
+        </p>
         <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
           <a href="/sql/prove-isolation.sql" download>
             <code>prove-isolation.sql</code>
