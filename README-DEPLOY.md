@@ -186,7 +186,7 @@ A custom role works through the pooler. Supabase's docs: "If you connect as a
 custom role through the shared pooler, the username is `[ROLE].[PROJECT-REF]`."
 So the Vercel `DATABASE_URL` is:
 
-    postgresql://loler_connector.xdspylwbpnqkpbwtqtrw:<connector-password>@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require
+    postgresql://loler_connector.<project-ref>:<connector-password>@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require
 
 Three things about that string, each of which causes a specific error if wrong:
 
