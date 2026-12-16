@@ -34,6 +34,10 @@ cp "$SQL_SRC/db/verify.sql"          "$OUT/verify.sql"
 cp "$SQL_SRC/db/verify-all.sql"      "$OUT/verify-all.sql"
 cp "$SQL_SRC/db/prove-isolation.sql" "$OUT/prove-isolation.sql"
 
+# Remedy for a defect in an earlier version of card 1: loler_connector was left
+# NOLOGIN, which makes connecting impossible. One statement, safe to repeat.
+cp "$SQL_SRC/db/fix-connector-login.sql" "$OUT/fix-connector-login.sql"
+
 i=3
 for f in "$SQL_SRC"/db/migrations/00*.sql; do
   base="$(basename "$f")"          # e.g. 002-approval-and-visibility.sql

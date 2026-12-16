@@ -142,6 +142,69 @@ export default function SqlPage() {
       }}
     >
       <h1 style={{ fontSize: 28, marginBottom: 8 }}>Deployment SQL</h1>
+
+      <section
+        style={{
+          border: '2px solid #c81e1e',
+          background: 'rgba(200,30,30,0.07)',
+          borderRadius: 10,
+          padding: 18,
+          margin: '16px 0 24px',
+        }}
+      >
+        <strong style={{ fontSize: 17 }}>
+          🔴 ONE-LINE FIX — run this now
+        </strong>
+        <p style={{ margin: '10px 0' }}>
+          <code>verify-all.sql</code> reported{' '}
+          <strong>
+            check 3 FAIL — &ldquo;only loler_connector can log in: can_login:
+            none&rdquo;
+          </strong>
+          . That is a defect in card 1 that I introduced: its final{' '}
+          <code>ALTER ROLE</code> block set the connector to{' '}
+          <code>NOINHERIT NOLOGIN</code> when it should have been{' '}
+          <code>LOGIN NOINHERIT</code>.
+        </p>
+        <p style={{ margin: '10px 0' }}>
+          The connector is the only role the application ever connects as, so{' '}
+          <code>NOLOGIN</code> means <strong>no connection is possible</strong>{' '}
+          — and the error it produces,{' '}
+          <em>&ldquo;password authentication failed for user
+          loler_connector&rdquo;</em>, points at your password. Your password is
+          fine. Run this one line in the SQL Editor:
+        </p>
+        <pre
+          style={{
+            background: 'rgba(128,128,128,0.15)',
+            padding: 12,
+            borderRadius: 8,
+            overflowX: 'auto',
+            fontSize: 13,
+          }}
+        >
+          {'ALTER ROLE loler_connector LOGIN NOINHERIT;'}
+        </pre>
+        <p style={{ margin: '10px 0' }}>
+          Expect <strong>&ldquo;Success. No rows returned&rdquo;</strong>, then
+          re-run <a href="/sql/verify-all.sql"><code>verify-all.sql</code></a>{' '}
+          — check 3 must say <code>PASS</code> with{' '}
+          <code>can_login: loler_connector</code>, and the last row must read{' '}
+          <code>ALL 11 CHECKS PASSED</code>.
+        </p>
+        <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
+          <a href="/sql/fix-connector-login.sql" download>
+            fix-connector-login.sql
+          </a>{' '}
+          has the same statement with the explanation, if you want it as a file.
+          Card 1 (<a href="/sql/1-roles.sql">1-roles.sql</a>) is corrected and
+          now ends by asserting the login attributes, so this cannot regress
+          silently. Every other check in your run was <code>PASS</code> —
+          18 of 18 tables RLS-forced, 2 of 2 views security_invoker, 0 of 18
+          tables reachable by <code>loler_public</code>. Nothing else to redo.
+        </p>
+      </section>
+
       <p style={{ opacity: 0.75, marginTop: 0 }}>
         Eight files. Paste them into the Supabase SQL Editor{' '}
         <strong>one at a time, in this order</strong>. Each file is a separate
