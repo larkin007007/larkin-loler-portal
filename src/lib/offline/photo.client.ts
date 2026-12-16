@@ -22,6 +22,53 @@
 const MAX_EDGE = 2000;
 const JPEG_QUALITY = 0.82;
 
+/**
+ * A thumbnail, for the register, the asset page and the label sheet.
+ *
+ * Spec Ch.14's argument is that the browser is where a photo becomes small.
+ * The same argument applies one step further: a list of 200 assets that each
+ * fetched their 300 KB photograph would be 60 MB to draw a column of squares.
+ * So a second, much smaller image is derived here — at the same moment, from
+ * the same bitmap — and stored beside the original.
+ *
+ * 200px square, JPEG 0.72: about 8–15 KB. Enough to recognise the machine on a
+ * printed label, cheap enough to inline on a register row.
+ */
+const THUMB_EDGE = 200;
+const THUMB_QUALITY = 0.72;
+
+export async function makeThumb(blob: Blob): Promise<Blob | null> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(blob);
+  } catch {
+    return null;
+  }
+
+  // Square crop from the centre: a thumbnail is an identifier, not evidence, so
+  // a consistent shape in a grid beats a faithful aspect ratio.
+  const side = Math.min(bitmap.width, bitmap.height);
+  const sx = Math.round((bitmap.width - side) / 2);
+  const sy = Math.round((bitmap.height - side) / 2);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = THUMB_EDGE;
+  canvas.height = THUMB_EDGE;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    bitmap.close();
+    return null;
+  }
+
+  ctx.drawImage(bitmap, sx, sy, side, side, 0, 0, THUMB_EDGE, THUMB_EDGE);
+  bitmap.close();
+
+  const out = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, 'image/jpeg', THUMB_QUALITY)
+  );
+  return out;
+}
+
 export type ProcessedPhoto = {
   blob: Blob;
   width: number;

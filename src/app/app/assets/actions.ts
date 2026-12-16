@@ -55,7 +55,10 @@ export async function uploadAssetPhoto(
     { userId: user.userId, organisationId: user.organisationId },
     tenantOf(user),
     asset,
-    file
+    file,
+    formData.get('photoThumb') instanceof File
+      ? (formData.get('photoThumb') as File)
+      : null
   );
   if ('error' in result) return { error: result.error };
 
@@ -233,7 +236,10 @@ export async function createAsset(
         organisation_id: user.organisationId,
         asset_tag: assetTag,
       },
-      photo
+      photo,
+      formData.get('photoThumb') instanceof File
+        ? (formData.get('photoThumb') as File)
+        : null
     );
     if ('error' in stored) {
       photoNote = ` The photograph was not saved: ${stored.error}`;

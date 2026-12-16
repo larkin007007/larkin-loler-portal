@@ -26,6 +26,8 @@ type Row = {
   description: string;
   public_token: string;
   customer_name: string;
+  /** true when the asset has a photograph to draw beside the QR code */
+  has_photo: boolean;
 };
 
 async function origin(): Promise<string> {
@@ -55,15 +57,23 @@ export default async function LabelsPage({
     .filter((s) => /^[0-9a-f-]{36}$/i.test(s));
 
   const rows = await withTenant(tenantOf(user), async (c) => {
+    // `has_photo` is a boolean, not a key: the sheet only needs to know whether
+    // to draw an <img>, and the picture itself comes from /api/assets/{id}/photo
+    // so it is fetched once and cached by the browser. A label sheet of 200
+    // assets would otherwise carry 200 object reads in one page load.
+    const select = `SELECT a.id, a.asset_tag, a.description, a.public_token,
+                  cu.name AS customer_name,
+                  EXISTS (SELECT 1 FROM documents d
+                           WHERE d.owner_asset_id = a.id
+                             AND d.document_type = 'photo'
+                             AND d.deleted_at IS NULL) AS has_photo`;
     const q =
       picked.length > 0
-        ? `SELECT a.id, a.asset_tag, a.description, a.public_token,
-                  cu.name AS customer_name
+        ? `${select}
              FROM assets a JOIN customers cu ON cu.id = a.customer_id
             WHERE a.id = ANY($1::uuid[]) AND a.deleted_at IS NULL
             ORDER BY a.asset_tag`
-        : `SELECT a.id, a.asset_tag, a.description, a.public_token,
-                  cu.name AS customer_name
+        : `${select}
              FROM assets a JOIN customers cu ON cu.id = a.customer_id
             WHERE a.deleted_at IS NULL
             ORDER BY a.asset_tag
@@ -137,6 +147,50 @@ export default async function LabelsPage({
                 height={84}
                 style={{ flex: '0 0 84px', background: '#fff', borderRadius: 4 }}
               />
+              {/* The identification photograph. A label that carries a picture
+                  of the machine is the fastest way for whoever is holding the
+                  sticker to be sure it belongs on that machine — Ch.8 rank 2's
+                  argument, applied to the paper. No photograph is normal, so a
+                  placeholder is drawn rather than nothing: the tile keeps its
+                  shape whether or not there is a picture to put in it. */}
+              {r.has_photo ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={`/api/assets/${r.id}/photo`}
+                  alt={`Photograph of ${r.asset_tag}`}
+                  width={64}
+                  height={64}
+                  style={{
+                    flex: '0 0 64px',
+                    objectFit: 'cover',
+                    borderRadius: 4,
+                    border: '1px solid var(--border)',
+                    background: 'var(--surface-2)',
+                  }}
+                />
+              ) : (
+                <div
+                  aria-hidden="true"
+                  title="No photograph recorded"
+                  style={{
+                    flex: '0 0 64px',
+                    width: 64,
+                    height: 64,
+                    borderRadius: 4,
+                    border: '1px dashed var(--border)',
+                    display: 'grid',
+                    placeItems: 'center',
+                    fontSize: 9,
+                    lineHeight: 1.2,
+                    textAlign: 'center',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  no
+                  <br />
+                  photo
+                </div>
+              )}
               <div style={{ minWidth: 0 }}>
                 <div
                   className="mono"

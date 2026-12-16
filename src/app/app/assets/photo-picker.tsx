@@ -1,7 +1,12 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { processPhoto, humanBytes, type ProcessedPhoto } from '@/lib/offline/photo.client';
+import {
+  processPhoto,
+  makeThumb,
+  humanBytes,
+  type ProcessedPhoto,
+} from '@/lib/offline/photo.client';
 
 /**
  * Choose a photograph of a piece of equipment — from the camera or from the
@@ -20,19 +25,26 @@ import { processPhoto, humanBytes, type ProcessedPhoto } from '@/lib/offline/pho
  * The image is downscaled here, in the browser, before anything is uploaded
  * (Ch.14): a 3.5 MB phone photo becomes roughly 300 KB. What the parent sends
  * to the server is the processed file, never the original.
+ *
+ * A 200px square is derived from the same bitmap at the same moment and handed
+ * up as the second argument. That is the picture the register, the asset page
+ * and the label sheet draw — a list of 200 assets must not fetch 60 MB of
+ * photographs to draw a column of squares.
  */
 export function PhotoPicker({
   onPick,
   disabled,
   hint,
 }: {
-  onPick: (file: File | null) => void;
+  /** The processed photograph, and its thumbnail if one could be derived. */
+  onPick: (photo: File | null, thumb: File | null) => void;
   disabled?: boolean;
   hint?: string;
 }) {
   const cameraRef = useRef<HTMLInputElement>(null);
   const libraryRef = useRef<HTMLInputElement>(null);
   const [photo, setPhoto] = useState<ProcessedPhoto | null>(null);
+  const [thumb, setThumb] = useState<Blob | null>(null);
   const [name, setName] = useState<string>('photo.jpg');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,10 +57,12 @@ export function PhotoPicker({
       setPreviewUrl(null);
       return;
     }
-    const url = URL.createObjectURL(photo.blob);
+    // The preview is the thumbnail when there is one: it is already square and
+    // already ~10 KB, and it is what the rest of the app will show.
+    const url = URL.createObjectURL(thumb ?? photo.blob);
     setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [photo]);
+  }, [photo, thumb]);
 
   async function handleFile(file: File | undefined | null) {
     if (!file) return;
@@ -56,15 +70,23 @@ export function PhotoPicker({
     setError(null);
     try {
       const processed = await processPhoto(file);
+      // A failure here is not a failure: the photograph still uploads and is
+      // simply drawn at full size wherever a thumbnail would have been used.
+      const square = await makeThumb(processed.blob).catch(() => null);
       const safe = (file.name || 'photo').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60);
       const named = safe.toLowerCase().endsWith('.jpg') ? safe : `${safe}.jpg`;
       setPhoto(processed);
+      setThumb(square);
       setName(named);
       setError(null);
-      onPick(new File([processed.blob], named, { type: processed.mimeType }));
+      onPick(
+        new File([processed.blob], named, { type: processed.mimeType }),
+        square ? new File([square], `${named.replace(/\.[^.]+$/, '')}-thumb.jpg`, { type: 'image/jpeg' }) : null
+      );
     } catch {
       setPhoto(null);
-      onPick(null);
+      setThumb(null);
+      onPick(null, null);
       setError('That image could not be read. Try another photograph.');
     } finally {
       setBusy(false);
@@ -73,8 +95,9 @@ export function PhotoPicker({
 
   function clear() {
     setPhoto(null);
+    setThumb(null);
     setError(null);
-    onPick(null);
+    onPick(null, null);
     if (cameraRef.current) cameraRef.current.value = '';
     if (libraryRef.current) libraryRef.current.value = '';
   }
@@ -183,7 +206,7 @@ export function PhotoPicker({
 
       <p className="muted" style={{ margin: '8px 0 0', fontSize: 12 }}>
         {hint ??
-          'A photograph helps identify the equipment from the register. It is staff-only — it never appears on the public label page.'}
+          'A thumbnail of this photograph appears on the register, the asset page and the public label page, so anyone scanning the label can see they have the right machine. It is an identification picture only — no defect photographs are ever shown publicly.'}
       </p>
     </div>
   );

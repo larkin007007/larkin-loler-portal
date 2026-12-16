@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 
-import { getPublicAsset, type PublicStatus } from '@/lib/public';
+import { getPublicAsset, hasPublicAssetPhoto, type PublicStatus } from '@/lib/public';
 import { STATUS_BANNER } from '@/lib/status';
 import { submitRecordRequest } from './actions';
 import '../a.css';
@@ -120,6 +120,7 @@ export default async function PublicAssetPage({
   // towards "not verified" instead.
   const copy = STATUS_COPY[asset.status] ?? STATUS_COPY.never_tested;
   const swl = grams(asset.swl_kg);
+  const hasPhoto = await hasPublicAssetPhoto(token);
 
   return (
     <div className="pub">
@@ -152,6 +153,30 @@ export default async function PublicAssetPage({
             )}
           </dl>
         </section>
+
+        {/* ---- 2b. IDENTIFICATION PHOTOGRAPH --------------------------
+            Ch.8 rank 2: "Enough that the scanner is certain they are looking at
+            the right machine." A picture does that better than any amount of
+            text. Deliberately BELOW the status banner: Ch.8's practical
+            requirements say "no images above the status", and the status is the
+            entire purpose of the page.
+
+            This can only ever be an asset-level `public_summary` photograph.
+            A defect photograph is attached to an inspection and the database
+            function that resolves this never looks at one — so Ch.8's
+            must-never-appear list holds by construction, not by filtering. */}
+        {hasPhoto && (
+          <section className="pub-photo">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={`/a/${token}/photo`}
+              alt={`Photograph of ${asset.description}`}
+              width={640}
+              height={480}
+              loading="lazy"
+            />
+          </section>
+        )}
 
         {/* ---- 3. DATES ---------------------------------------------- */}
         <section className="pub-dates">

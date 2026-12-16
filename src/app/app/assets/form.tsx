@@ -54,7 +54,9 @@ export function CreateAssetForm({
   const [customerId, setCustomerId] = useState('');
   // The photograph is resized in the browser and then rides along in the same
   // submission as the asset, so one round trip records the kit and its picture.
+  // The thumbnail travels with it — same bitmap, same moment, ~10 KB.
   const [photo, setPhoto] = useState<File | null>(null);
+  const [thumb, setThumb] = useState<File | null>(null);
 
   const busy = pending || submitting;
   const visibleSites = sites.filter((s) => s.customer_id === customerId);
@@ -66,6 +68,7 @@ export function CreateAssetForm({
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
     if (photo) fd.set('photo', photo);
+    if (thumb) fd.set('photoThumb', thumb);
     startTransition(() => dispatch(fd));
   }
 
@@ -191,9 +194,12 @@ export function CreateAssetForm({
 
       <div style={{ marginTop: 14, maxWidth: 520 }}>
         <PhotoPicker
-          onPick={setPhoto}
+          onPick={(f, t) => {
+            setPhoto(f);
+            setThumb(t);
+          }}
           disabled={busy}
-          hint="A photograph helps identify the equipment on the register. It is staff-only — it never appears on the public label page."
+          hint="A thumbnail of this photograph appears on the register, the asset page and the public label page, so anyone scanning the label can see they have the right machine."
         />
       </div>
 

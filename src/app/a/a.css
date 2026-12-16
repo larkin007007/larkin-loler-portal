@@ -272,3 +272,25 @@
 @media (max-width: 380px) {
   .pub-dates { grid-template-columns: 1fr; }
 }
+
+/* ---- 2b. THE IDENTIFICATION PHOTOGRAPH -----------------------------
+   Ch.8 rank 2: "Enough that the scanner is certain they are looking at
+   the right machine." A picture does that better than text.
+
+   Placed BELOW the status banner on purpose — Ch.8's practical
+   requirements say "no images above the status", and the status is the
+   entire purpose of the page. It must never push the status off a phone
+   screen, so its height is capped. */
+.pub-photo {
+  margin: var(--sp-4) 0 0;
+}
+
+.pub-photo img {
+  display: block;
+  width: 100%;
+  max-height: 240px;
+  object-fit: cover;
+  border-radius: var(--r-lg);
+  border: var(--bw-1) solid var(--border);
+  background: var(--surface-2);
+}

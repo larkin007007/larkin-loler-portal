@@ -11,6 +11,7 @@ type AssetRow = {
   serial_number: string | null;
   description: string;
   status: string;
+  has_photo: boolean;
   next_due_at: string | null;
   customer_name: string;
   site_name: string | null;
@@ -24,7 +25,11 @@ export default async function AppHome() {
     const { rows } = await c.query(
       `SELECT a.id, a.asset_tag, a.serial_number, a.description, a.status,
               to_char(a.next_due_at,'DD Mon YYYY') AS next_due_at,
-              cu.name AS customer_name, s.name AS site_name
+              cu.name AS customer_name, s.name AS site_name,
+              EXISTS (SELECT 1 FROM documents d
+                       WHERE d.owner_asset_id = a.id
+                         AND d.document_type = 'photo'
+                         AND d.deleted_at IS NULL) AS has_photo
          FROM assets a
          JOIN customers cu ON cu.id = a.customer_id
          LEFT JOIN sites s ON s.id = a.site_id
@@ -72,6 +77,7 @@ export default async function AppHome() {
           <table className="data">
             <thead>
               <tr>
+                <th style={{ width: 56 }} />
                 <th>Tag</th>
                 <th>Description</th>
                 <th>Customer</th>
@@ -83,6 +89,40 @@ export default async function AppHome() {
             <tbody>
               {assets.map((a) => (
                 <tr key={a.id}>
+                  {/* The identification photograph. A 40px square is enough to
+                      recognise the machine in a list; the image is a ~10 KB
+                      thumbnail so a full register of 200 rows is a couple of
+                      megabytes at most, and the browser caches each one. */}
+                  <td style={{ paddingTop: 4, paddingBottom: 4 }}>
+                    {a.has_photo ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={`/api/assets/${a.id}/photo`}
+                        alt=""
+                        width={40}
+                        height={40}
+                        style={{
+                          width: 40,
+                          height: 40,
+                          objectFit: 'cover',
+                          borderRadius: 4,
+                          border: '1px solid var(--border)',
+                          background: 'var(--surface-2)',
+                          display: 'block',
+                        }}
+                      />
+                    ) : (
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          width: 40,
+                          height: 40,
+                          borderRadius: 4,
+                          border: '1px dashed var(--border)',
+                        }}
+                      />
+                    )}
+                  </td>
                   <td className="mono" style={{ fontWeight: 600 }}>
                     <Link href={`/app/assets/${a.id}`} style={{ textDecoration: 'underline' }}>
                       {a.asset_tag}

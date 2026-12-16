@@ -96,9 +96,23 @@ export default async function AssetPage({
       [id]
     );
 
+    // Whether there is a photograph to draw. The picture itself comes from
+    // /api/assets/{id}/photo — one thumbnail, cached, rather than object keys
+    // carried around in the page payload.
+    const p = await c.query(
+      `SELECT EXISTS (
+                SELECT 1 FROM documents d
+                 WHERE d.owner_asset_id = $1
+                   AND d.document_type = 'photo'
+                   AND d.deleted_at IS NULL
+              ) AS has_photo`,
+      [id]
+    );
+
     return {
       asset: a.rows[0] as Asset,
       inspections: i.rows as (Inspection & { has_cert: boolean })[],
+      hasPhoto: (p.rows[0] as { has_photo: boolean } | undefined)?.has_photo ?? false,
       docs: d.rows as {
         id: string;
         document_type: string;
@@ -113,7 +127,7 @@ export default async function AssetPage({
   });
 
   if (!data) notFound();
-  const { asset, inspections, docs } = data;
+  const { asset, inspections, docs, hasPhoto } = data;
 
   const base = await origin();
   const link = publicUrl(base, asset.public_token);
@@ -137,14 +151,58 @@ export default async function AssetPage({
           marginBottom: 20,
         }}
       >
-        <div>
-          <h1 style={{ fontSize: 26, fontWeight: 700, margin: '0 0 6px' }}>
-            {asset.asset_tag}
-          </h1>
-          <p className="muted" style={{ margin: 0 }}>
-            {asset.description} · {asset.customer_name}
-            {asset.site_name ? ` · ${asset.site_name}` : ''}
-          </p>
+        <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start', minWidth: 0 }}>
+          {/* The identification photograph — the same thumbnail the register
+              and the label sheet draw, so the picture in the list, the picture
+              here and the picture on the printed label are one picture. */}
+          {hasPhoto ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={`/api/assets/${asset.id}/photo`}
+              alt={`Photograph of ${asset.asset_tag}`}
+              width={88}
+              height={88}
+              style={{
+                flex: '0 0 88px',
+                width: 88,
+                height: 88,
+                objectFit: 'cover',
+                borderRadius: 8,
+                border: '1px solid var(--border)',
+                background: 'var(--surface-2)',
+              }}
+            />
+          ) : (
+            <div
+              aria-hidden="true"
+              style={{
+                flex: '0 0 88px',
+                width: 88,
+                height: 88,
+                borderRadius: 8,
+                border: '1px dashed var(--border)',
+                display: 'grid',
+                placeItems: 'center',
+                fontSize: 10,
+                lineHeight: 1.25,
+                textAlign: 'center',
+                color: 'var(--text-muted)',
+              }}
+            >
+              no
+              <br />
+              photograph
+            </div>
+          )}
+          <div style={{ minWidth: 0 }}>
+            <h1 style={{ fontSize: 26, fontWeight: 700, margin: '0 0 6px' }}>
+              {asset.asset_tag}
+            </h1>
+            <p className="muted" style={{ margin: 0 }}>
+              {asset.description} · {asset.customer_name}
+              {asset.site_name ? ` · ${asset.site_name}` : ''}
+            </p>
+          </div>
         </div>
         <span className={`pill pill-${asset.status}`} style={{ fontSize: 13 }}>
           {statusLabel(asset.status)}

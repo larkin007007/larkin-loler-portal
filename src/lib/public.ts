@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { withPublicRole } from './db';
+import { objectStore } from './storage';
 
 /**
  * The anonymous read surface.
@@ -68,6 +69,51 @@ export async function getPublicAsset(token: string): Promise<PublicAsset | null>
 }
 
 /**
+ * The identification photograph for one asset, by public token.
+ *
+ * Spec Ch.8 rank 2: "Enough that the scanner is certain they are looking at the
+ * right machine." A picture of the equipment does that better than any amount
+ * of text — and this is the ONLY thing a visitor may ever see of a document.
+ *
+ * It goes through `public_asset_photo()`, a SECURITY DEFINER function added in
+ * migration 015, for the same reason the status read does: the anonymous surface
+ * is a separate code path with a fixed column list. That function returns an
+ * ASSET-level `public_summary` photo only — never an inspection's defect
+ * photograph (Ch.8's must-never-appear list), and only while the customer's
+ * public toggle is on.
+ *
+ * The object key never leaves the server: it is turned into bytes here and the
+ * visitor is served an opaque /a/{token}/photo URL. So the tenant and customer
+ * ids inside the key are not exposed.
+ */
+export async function getPublicAssetPhoto(
+  token: string
+): Promise<{ bytes: Uint8Array; mime: string } | null> {
+  if (!/^[a-f0-9]{16,64}$/i.test(token)) return null;
+
+  const rows = await withPublicRole(async (c) => {
+    const { rows } = await c.query<{ storage_key: string; mime_type: string }>(
+      `SELECT storage_key, mime_type FROM public_asset_photo($1)`,
+      [token]
+    );
+    return rows;
+  });
+
+  if (rows.length !== 1) return null;
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await objectStore().read(rows[0].storage_key);
+  } catch {
+    // A row with no object behind it is not a reason to break the page. The
+    // page simply shows no photograph.
+    return null;
+  }
+
+  return { bytes, mime: rows[0].mime_type };
+}
+
+/**
  * "Request full record" — a form, not a download (Ch.8 rank 5).
  *
  * The organisation is resolved from the token inside the function, so the
@@ -87,4 +133,23 @@ export async function requestFullRecord(
     );
     return rows[0]?.ok === true;
   });
+}
+
+/**
+ * Does this token's asset have a public identification photograph?
+ *
+ * A boolean only — the bytes are fetched by /a/{token}/photo, not carried in the
+ * page payload. The status read is not touched: migration 015 deliberately did
+ * not widen public_asset_status()'s seven-column signature, because that list is
+ * the guard rail (Ch.13).
+ */
+export async function hasPublicAssetPhoto(token: string): Promise<boolean> {
+  if (!/^[a-f0-9]{16,64}$/i.test(token)) return false;
+
+  const rows = await withPublicRole(async (c) => {
+    const { rows } = await c.query(`SELECT 1 FROM public_asset_photo($1)`, [token]);
+    return rows;
+  });
+
+  return rows.length === 1;
 }
