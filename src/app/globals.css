@@ -120,3 +120,104 @@ table.data th {
 table.data td { padding: var(--sp-3) var(--sp-4); border-bottom: var(--bw-1) solid var(--border); font-size: var(--fs-sm); }
 table.data tr:last-child td { border-bottom: none; }
 table.data tbody tr:hover { background: var(--surface-sunken); }
+
+/* ==========================================================================
+   Themes — paper · workshop · hivis
+   ==========================================================================
+   From the shipped design export (lp.css, "Themes: paper (default) ·
+   workshop (dark) · hivis (outdoor)"). One attribute on <html>; no component
+   knows which theme it is in.
+
+   These blocks override VALUES ONLY. The token names do not change, so every
+   rule already written against --surface, --border, --accent keeps working.
+
+   What a theme MAY set is surface / border / ink / brand / radius / shadow.
+   What it may NOT set is the four status groups. paper and hivis both define
+   their own --ok/--warn/--bad values in the design file; those are the
+   platform's, and they are copied here once from the design and never derived
+   from an organisation's brand_json. A tenant's --brand is a colour; it is not
+   the meaning of a pass.
+   ========================================================================== */
+
+[data-theme="paper"] {
+  /* the design's default: warm paper, near-black ink, soft shadow */
+  --surface:          #f3f1ed;
+  --surface-raised:   #ffffff;
+  --surface-sunken:   #f8f7f4;
+  --surface-inverse:  #1b1a18;
+  --border:           #e2dfd8;
+  --border-strong:    #cfcac0;
+  --text:             #1b1a18;
+  --text-muted:       #5d5a53;
+  --text-inverse:     #ffffff;
+  --r-sm: 6px; --r-md: 10px; --r-lg: 10px;
+}
+
+[data-theme="workshop"] {
+  /* the dark one: indoors, big screen, long sessions */
+  --surface:          #121315;
+  --surface-raised:   #1b1c1f;
+  --surface-sunken:   #222327;
+  --surface-inverse:  #0b0b0c;
+  --border:           #2c2d32;
+  --border-strong:    #3a3b41;
+  --text:             #eeece8;
+  --text-muted:       #a7a49d;
+  --text-inverse:     #ffffff;
+  --r-sm: 6px; --r-md: 10px; --r-lg: 10px;
+}
+
+[data-theme="hivis"] {
+  /* the outdoor one: on site, daylight, on a phone, in gloves.
+     Yellow ground, black ink, squared corners, hard offset shadow, 2px rules —
+     legibility against glare, not decoration. */
+  --surface:          #ffe600;
+  --surface-raised:   #ffffff;
+  --surface-sunken:   #fffbe0;
+  --surface-inverse:  #000000;
+  --border:           #111111;
+  --border-strong:    #111111;
+  --text:             #000000;
+  --text-muted:       #222222;
+  --text-inverse:     #ffffff;
+  --r-sm: 3px; --r-md: 4px; --r-lg: 4px;
+  --sh-1: 4px 4px 0 #000;
+  --sh-2: 4px 4px 0 #000;
+  --sh-3: 4px 4px 0 #000;
+}
+
+/* hivis: every rule the design thickens, plus heavier type. */
+[data-theme="hivis"] body { font-weight: 600; }
+[data-theme="hivis"] .card,
+[data-theme="hivis"] table.data th,
+[data-theme="hivis"] table.data td,
+[data-theme="hivis"] .btn { border-width: 2px; }
+[data-theme="hivis"] .btn { font-weight: 600; }
+[data-theme="hivis"] .side-rail { border-right-width: 2px; }
+[data-theme="hivis"] .topbar { border-bottom-width: 2px; }
+[data-theme="hivis"] .pill { border-width: 2px; }
+
+/* Status colours stay legible on every theme. hivis is the hard case: the
+   yellow ground makes the light status bgs muddy, so the design gives hivis
+   its own solid values. Platform-owned — copied from the design, not a knob. */
+[data-theme="workshop"] {
+  --st-intest-bg:   oklch(0.3 0.05 150);  --st-intest-border: oklch(0.72 0.15 150);
+  --st-intest-text: oklch(0.86 0.11 150);
+  --st-due-bg:      oklch(0.32 0.05 75);  --st-due-border:    oklch(0.78 0.14 75);
+  --st-due-text:    oklch(0.9 0.1 80);
+  --st-overdue-bg:  oklch(0.3 0.07 25);   --st-overdue-border:oklch(0.68 0.19 27);
+  --st-overdue-text:oklch(0.86 0.12 27);
+  /* out of service is the only inverted state — near-black + red on every theme */
+  --st-oos-bg:      oklch(0.2 0.02 20);   --st-oos-border:    oklch(0.55 0.22 27);
+  --st-oos-text:    #ffffff;
+  --st-inactive-bg: oklch(0.28 0.005 250); --st-inactive-border: oklch(0.45 0.01 250);
+  --st-inactive-text: oklch(0.72 0.01 250);
+}
+
+[data-theme="hivis"] {
+  --st-intest-bg:   #d6f5e0;  --st-intest-border:  #007a33;  --st-intest-text:  #005024;
+  --st-due-bg:      #ffefc2;  --st-due-border:     #a85c00;  --st-due-text:     #6b3a00;
+  --st-overdue-bg:  #ffe0e2;  --st-overdue-border: #d4000f;  --st-overdue-text: #8c0009;
+  --st-oos-bg:      #000000;  --st-oos-border:     #d4000f;  --st-oos-text:     #ffffff;
+  --st-inactive-bg: #eeeeee;  --st-inactive-border:#111111; --st-inactive-text:#333333;
+}

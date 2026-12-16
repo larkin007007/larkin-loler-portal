@@ -22,6 +22,7 @@ export function staffNav(user: SessionUser): { href: string; label: string }[] {
       ? [
           { href: '/app/customers', label: 'Customers' },
           { href: '/app/users', label: 'Users' },
+          { href: '/app/branding', label: 'Branding' },
         ]
       : []),
   ];
