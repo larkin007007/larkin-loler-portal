@@ -44,6 +44,18 @@ export async function POST() {
     driver: storageIsEphemeral() ? 'local' : 's3',
     durable_on_this_host: certificateStorageIsDurable(),
     missing_settings: storageConfigProblems(),
+    // Admin-only endpoint, so naming the bucket is safe and it is the fastest
+    // way to catch a typo: a token scoped to one bucket answers 403 for any
+    // other name, which reads as a permissions error but is a spelling error.
+    bucket: (process.env.S3_BUCKET ?? '').trim() || '(unset)',
+    endpoint_host: (() => {
+      try {
+        return new URL((process.env.S3_ENDPOINT ?? '').trim()).host;
+      } catch {
+        return '(invalid or unset)';
+      }
+    })(),
+    key_id_tail: (process.env.S3_ACCESS_KEY_ID ?? '').trim().slice(-4) || '(unset)',
   };
 
   const started = Date.now();

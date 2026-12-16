@@ -25,6 +25,9 @@ type Config = {
   driver: string;
   durable_on_this_host: boolean;
   missing_settings: string[];
+  bucket: string;
+  endpoint_host: string;
+  key_id_tail: string;
 };
 
 /** Turn the driver's error code into something a human can act on. */
@@ -117,6 +120,11 @@ export function StorageCheckButton() {
             {Object.entries(result.steps)
               .map(([k, v]) => `${k}: ${v}`)
               .join(' | ')}
+          </p>
+
+          <p className="muted mono" style={{ margin: '6px 0 0', fontSize: 12 }}>
+            bucket “{result.config.bucket}” · endpoint {result.config.endpoint_host} ·
+            key ending {result.config.key_id_tail}
           </p>
         </div>
       )}
