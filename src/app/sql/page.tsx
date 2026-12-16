@@ -29,7 +29,7 @@ const FILES: SqlFile[] = [
     n: 1,
     file: '1-roles.sql',
     original: 'db/roles.sql',
-    lines: 180,
+    lines: 211,
     title: 'Roles',
     what:
       'Creates the four database roles: loler_connector (the only login), loler_app (RLS-subject), loler_auth (pre-auth only) and loler_public. Also grants membership and sets NOLOGIN/NOINHERIT.',
@@ -145,63 +145,57 @@ export default function SqlPage() {
 
       <section
         style={{
-          border: '2px solid #c81e1e',
-          background: 'rgba(200,30,30,0.07)',
+          border: '2px solid #0a7d4f',
+          background: 'rgba(10,125,79,0.07)',
           borderRadius: 10,
           padding: 18,
           margin: '16px 0 24px',
         }}
       >
         <strong style={{ fontSize: 17 }}>
-          🔴 ONE-LINE FIX — run this now
+          ✅ DATABASE DEPLOYMENT VERIFIED — 11 of 11 checks PASS
         </strong>
         <p style={{ margin: '10px 0' }}>
-          <code>verify-all.sql</code> reported{' '}
-          <strong>
-            check 3 FAIL — &ldquo;only loler_connector can log in: can_login:
-            none&rdquo;
-          </strong>
-          . That is a defect in card 1 that I introduced: its final{' '}
-          <code>ALTER ROLE</code> block set the connector to{' '}
-          <code>NOINHERIT NOLOGIN</code> when it should have been{' '}
-          <code>LOGIN NOINHERIT</code>.
+          <code>verify-all.sql</code> returned{' '}
+          <strong>ALL 11 CHECKS PASSED, 0 failures</strong>, with{' '}
+          <code>can_login: loler_connector</code>. Here is what that actually
+          proves, with the numbers from your run:
         </p>
-        <p style={{ margin: '10px 0' }}>
-          The connector is the only role the application ever connects as, so{' '}
-          <code>NOLOGIN</code> means <strong>no connection is possible</strong>{' '}
-          — and the error it produces,{' '}
-          <em>&ldquo;password authentication failed for user
-          loler_connector&rdquo;</em>, points at your password. Your password is
-          fine. Run this one line in the SQL Editor:
-        </p>
-        <pre
-          style={{
-            background: 'rgba(128,128,128,0.15)',
-            padding: 12,
-            borderRadius: 8,
-            overflowX: 'auto',
-            fontSize: 13,
-          }}
-        >
-          {'ALTER ROLE loler_connector LOGIN NOINHERIT;'}
-        </pre>
-        <p style={{ margin: '10px 0' }}>
-          Expect <strong>&ldquo;Success. No rows returned&rdquo;</strong>, then
-          re-run <a href="/sql/verify-all.sql"><code>verify-all.sql</code></a>{' '}
-          — check 3 must say <code>PASS</code> with{' '}
-          <code>can_login: loler_connector</code>, and the last row must read{' '}
-          <code>ALL 11 CHECKS PASSED</code>.
-        </p>
+        <ul style={{ margin: '10px 0 10px 18px', padding: 0, lineHeight: 1.7 }}>
+          <li>
+            <strong>18 of 18 tables</strong> have row-level security enabled{' '}
+            <em>and</em> forced — so not even the table owner escapes a policy.
+          </li>
+          <li>
+            <strong>2 of 2 views</strong> set <code>security_invoker</code> —
+            the real leak found in this schema, where a view owned by{' '}
+            <code>postgres</code> handed out every <code>public_token</code> with
+            no tenant context.
+          </li>
+          <li>
+            <strong>0 of 18 tables</strong> are readable by{' '}
+            <code>loler_public</code> — the role the QR page uses can reach the
+            two status functions and nothing else.
+          </li>
+          <li>
+            <code>loler_connector</code> is the <strong>only</strong> role that
+            can log in, it is <code>NOINHERIT</code>, and none of the four
+            carries <code>rolsuper</code> or <code>BYPASSRLS</code>.
+          </li>
+          <li>
+            <strong>19 policies</strong> across 17 tables and{' '}
+            <strong>5 append-only / guard triggers</strong> are in place.
+          </li>
+        </ul>
         <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
+          Card 1 (<a href="/sql/1-roles.sql">1-roles.sql</a>) now ends by
+          asserting the login attributes, so the defect that left the connector{' '}
+          <code>NOLOGIN</code> cannot regress silently again.{' '}
           <a href="/sql/fix-connector-login.sql" download>
             fix-connector-login.sql
           </a>{' '}
-          has the same statement with the explanation, if you want it as a file.
-          Card 1 (<a href="/sql/1-roles.sql">1-roles.sql</a>) is corrected and
-          now ends by asserting the login attributes, so this cannot regress
-          silently. Every other check in your run was <code>PASS</code> —
-          18 of 18 tables RLS-forced, 2 of 2 views security_invoker, 0 of 18
-          tables reachable by <code>loler_public</code>. Nothing else to redo.
+          is kept for reference. <strong>Nothing left to redo in the
+          database.</strong>
         </p>
       </section>
 
@@ -266,8 +260,8 @@ export default function SqlPage() {
         </strong>
         <p style={{ margin: '10px 0' }}>
           Running the cards successfully means the SQL executed. It does not
-          prove the isolation is in force. One query does that — paste it in
-          the SQL Editor and press Run:
+          prove the isolation is in force. Two files do that — both run in the
+          SQL Editor, no terminal needed. <strong>verify-all.sql</strong> first:
         </p>
         <p style={{ margin: '10px 0', fontSize: 16 }}>
           <a href="/sql/verify-all.sql" download>
@@ -310,30 +304,44 @@ export default function SqlPage() {
         </p>
         <hr style={{ border: 0, borderTop: '1px solid rgba(128,128,128,0.3)', margin: '16px 0' }} />
         <p style={{ margin: '10px 0' }}>
-          <a href="/sql/prove-isolation.sql" download>
-            <strong>prove-isolation.sql</strong>
+          <a href="/sql/prove-isolation-editor.sql" download>
+            <strong>prove-isolation-editor.sql</strong>
           </a>{' '}
-          — the one that actually matters, and it must be run from a terminal as{' '}
-          <code>loler_connector</code>, <strong>not</strong> in the SQL Editor.
-          The editor is always <code>postgres</code>, which bypasses RLS, so it
-          would prove nothing.
+          ← <strong>then run this one, also in the SQL Editor</strong>
         </p>
-        <pre
-          style={{
-            background: 'rgba(128,128,128,0.15)',
-            padding: 12,
-            borderRadius: 8,
-            overflowX: 'auto',
-            fontSize: 12,
-          }}
-        >{`psql "postgresql://loler_connector.<project-ref>:<connector-password>\\
-  @aws-0-eu-west-2.pooler.supabase.com:5432/postgres?sslmode=require" \\
-  -f prove-isolation.sql`}</pre>
         <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
-          It sets <code>ROLE loler_app</code> with no tenant context and counts
-          rows. Every count must be <strong>0</strong>. A row there is a
-          cross-tenant leak. It exits non-zero if anything fails, so it can go
-          in CI later.
+          <code>verify-all.sql</code> checks the <em>configuration</em>. This
+          file checks the <em>behaviour</em>: it counts rows as the role the
+          application uses, with no tenant context set, and every count must be{' '}
+          <strong>0</strong>. Zero rows is the security property; any row is a
+          cross-tenant leak.
+        </p>
+        <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
+          The SQL Editor always connects as <code>postgres</code>, which is a
+          superuser, and a superuser ignores every RLS policy — so a plain{' '}
+          <code>SELECT count(*)</code> there returns every tenant&apos;s rows
+          and proves nothing. This file therefore does what the application
+          does: <code>SET LOCAL ROLE loler_connector</code> then{' '}
+          <code>SET LOCAL ROLE loler_app</code>, inside a transaction so the
+          role change reverts at <code>COMMIT</code> and does not linger on the
+          editor&apos;s pooled connection. Row 1 reports which role did the
+          counting, so a run where the switch did not stick is visible rather
+          than silently wrong.
+        </p>
+        <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
+          Expect one table of 12 rows, all <code>PASS</code>, ending{' '}
+          <code>ALL 6 CHECKS PASSED</code>. <strong>Press Run on the whole
+          file</strong> — if you highlight one line, the role switch never
+          happens and row 1 will say <code>current_user = postgres</code>.
+        </p>
+        <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
+          <a href="/sql/prove-isolation.sql" download>
+            <code>prove-isolation.sql</code>
+          </a>{' '}
+          is the same proof written for <code>psql</code> instead, for when you
+          have a terminal and want it in CI: it runs as{' '}
+          <code>loler_connector</code> over the pooler and raises an exception
+          (psql exit code 3) if anything is wrong.
         </p>
       </section>
 

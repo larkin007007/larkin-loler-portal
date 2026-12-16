@@ -360,6 +360,37 @@ insert that uses a serial sequence fails with
 
 ### 1.4 Prove the isolation before you go any further
 
+Run `db/verify-all.sql` first — one statement, twelve rows, every row must say
+`PASS` and the last must read `ALL 11 CHECKS PASSED`. It checks the
+*configuration*: the four roles and their attributes, 18/18 tables RLS-enabled
+and forced, 2/2 views `security_invoker`, 0/18 tables reachable by
+`loler_public`, 19 policies, 5 triggers.
+
+Then `db/prove-isolation-editor.sql` — the *behaviour*. It counts rows as the
+role the application uses with no tenant context, and every count must be 0.
+
+That second file exists because of a subtlety worth stating plainly: the SQL
+Editor always connects as `postgres`, which is a superuser, and a superuser
+ignores every RLS policy. A bare `SELECT count(*) FROM assets` typed there
+returns every tenant's rows and proves nothing — it would report a wide-open
+database when the database is in fact correct. So the file does what the
+application does:
+
+    BEGIN;
+    SET LOCAL ROLE loler_connector;   -- the only login, inherits nothing
+    SET LOCAL ROLE loler_app;         -- the role that touches tables
+    -- ... counts ...
+    COMMIT;
+
+`SET LOCAL` inside a transaction, not a plain `SET ROLE`: the change reverts at
+COMMIT and does not linger on the editor's pooled connection, where the next
+query would mysteriously return zero rows. Row 1 of the output reports
+`current_user`, so a run where the role switch did not stick says so instead of
+returning plausible-looking zeros. Verified both ways: without those two lines
+the same file reports FAIL on row 1 and nonzero counts everywhere else.
+
+The five queries below are the same proof by hand, for when you have a terminal.
+
 Do not skip this. Five queries, all as `loler_connector`. Define the connection
 first — the pooler string is the one that works from any network:
 
@@ -512,8 +543,10 @@ anyone with the publishable key. Migration 006 fixes both; section 7 proves the
 fix is still in force.
 
 It **cannot** check row-level security from outside — that needs a database
-login, so run the three SQL proofs in §1.4 by hand. They are the ones that
-matter.
+login, so run `db/verify-all.sql` and `db/prove-isolation-editor.sql` from §1.4
+in the SQL Editor. Those two are the ones that matter: section 7 of this script
+confirms the configuration is still right, but only the §1.4 files prove the
+behaviour — that the app role sees zero rows with no tenant context.
 
 ---
 

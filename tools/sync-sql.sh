@@ -34,6 +34,13 @@ cp "$SQL_SRC/db/verify.sql"          "$OUT/verify.sql"
 cp "$SQL_SRC/db/verify-all.sql"      "$OUT/verify-all.sql"
 cp "$SQL_SRC/db/prove-isolation.sql" "$OUT/prove-isolation.sql"
 
+# The same isolation proof, rewritten to work in the SQL Editor, which always
+# connects as postgres. It uses SET LOCAL ROLE inside a transaction so that
+# loler_app is the role doing the counting — a superuser would see every row and
+# prove nothing. Row 1 reports which role counted, so a run where the switch did
+# not stick is visible instead of silently wrong.
+cp "$SQL_SRC/db/prove-isolation-editor.sql" "$OUT/prove-isolation-editor.sql"
+
 # Remedy for a defect in an earlier version of card 1: loler_connector was left
 # NOLOGIN, which makes connecting impossible. One statement, safe to repeat.
 cp "$SQL_SRC/db/fix-connector-login.sql" "$OUT/fix-connector-login.sql"
