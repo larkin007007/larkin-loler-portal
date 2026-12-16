@@ -17,6 +17,9 @@ next-env.d.ts
 # build artifacts
 tsconfig.tsbuildinfo
 
+# Scratch compile of src/lib/storage.ts used by scripts/test-s3-driver.mjs
+.s3check/
+
 # The deployment SQL mirrored from the loler repo (tools/sync-sql.sh regenerates it).
 # Kept out of git so the two repos cannot drift apart silently — `loler/db/` is
 # the source of truth.

@@ -208,11 +208,25 @@ class S3Store implements ObjectStore {
   async read(key: string) {
     const { GetObjectCommand } = await import('@aws-sdk/client-s3');
     const client = await this.s3();
-    const res = await client.send(
-      new GetObjectCommand({ Bucket: this.bucket, Key: this.partKey(key) })
-    );
-    const bytes = await res.Body!.transformToByteArray();
-    return new Uint8Array(bytes);
+
+    // Two candidates, same order and same reason as LocalStore.read: a
+    // half-received object lives at `<key>.part`, a completed one at `<key>`,
+    // and finalise() promotes by writing `<key>` then deleting the `.part`.
+    // Reading only the `.part` meant every download after a successful
+    // finalise failed with NoSuchKey — the object was there, the reader was
+    // looking at a name that had deliberately been cleaned up.
+    for (const k of [this.partKey(key), key]) {
+      try {
+        const res = await client.send(
+          new GetObjectCommand({ Bucket: this.bucket, Key: k })
+        );
+        const bytes = await res.Body!.transformToByteArray();
+        return new Uint8Array(bytes);
+      } catch {
+        // not there — try the next candidate
+      }
+    }
+    throw new Error(`object not found: ${key}`);
   }
 
   async finalise(key: string, bytes: Uint8Array) {
@@ -223,12 +237,17 @@ class S3Store implements ObjectStore {
 
     // Ch.14 rule 6: version, never overwrite. The key contains the client's
     // uuid, so a re-taken photo is a new object rather than a replacement.
+    //
+    // ContentType is octet-stream, not a guess: the authoritative type is
+    // sniffed from the bytes on upload and stored on the documents row, and
+    // that is what the download route sends. This object is only ever read
+    // back through the app, never served straight out of the bucket.
     await client.send(
       new PutObjectCommand({
         Bucket: this.bucket,
         Key: key,
         Body: bytes,
-        ContentType: 'image/jpeg',
+        ContentType: 'application/octet-stream',
       })
     );
     await client.send(
