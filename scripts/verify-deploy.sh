@@ -166,7 +166,7 @@ echo "7. Database isolation (needs psql and \$L)"
 # cannot be done over HTTP: the application looks perfectly healthy while row
 # level security is off. Run them against the SAME database the app uses.
 #
-#   export L='postgresql://loler_connector:<pw>@db.<ref>.supabase.co:5432/postgres'
+#   export L='postgresql://loler_connector.<ref>:<pw>@aws-1-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require'
 #
 # If L is not set this section is SKIPPED and says so, because a skipped check
 # must never look like a passed one.
@@ -174,7 +174,7 @@ if ! command -v psql >/dev/null 2>&1; then
   note "psql not installed — section 7 SKIPPED, not passed"
 elif [ -z "${L:-}" ]; then
   note "L not set — section 7 SKIPPED, not passed"
-  note "run:  export L='postgresql://loler_connector:<pw>@db.<ref>.supabase.co:5432/postgres'"
+  note "run:  export L='postgresql://loler_connector.<ref>:<pw>@aws-1-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require'"
 else
 
   q() { psql "$L" -X -A -t -c "$1" 2>&1; }

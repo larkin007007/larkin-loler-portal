@@ -45,6 +45,13 @@ cp "$SQL_SRC/db/prove-isolation-editor.sql" "$OUT/prove-isolation-editor.sql"
 # NOLOGIN, which makes connecting impossible. One statement, safe to repeat.
 cp "$SQL_SRC/db/fix-connector-login.sql" "$OUT/fix-connector-login.sql"
 
+# The fix for a missing GRANT that no migration ever contained: migration 003
+# created the users_auth_lookup POLICY but never granted SELECT on `users` to
+# loler_auth, so every sign-in threw "permission denied for table users". The
+# dev database had the grant applied by hand, which is why it worked locally.
+cp "$SQL_SRC/db/migrations/008-grant-auth-users-lookup.sql" \
+   "$OUT/fix-auth-users-grant.sql"
+
 i=3
 for f in "$SQL_SRC"/db/migrations/00*.sql; do
   base="$(basename "$f")"          # e.g. 002-approval-and-visibility.sql

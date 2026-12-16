@@ -145,6 +145,65 @@ export default function SqlPage() {
 
       <section
         style={{
+          border: '2px solid #c81e1e',
+          background: 'rgba(200,30,30,0.07)',
+          borderRadius: 10,
+          padding: 18,
+          margin: '16px 0 24px',
+        }}
+      >
+        <strong style={{ fontSize: 17 }}>
+          🔴 FIX — one GRANT was missing from the migration files
+        </strong>
+        <p style={{ margin: '10px 0' }}>
+          Found on the live deployment, not locally. Migration{' '}
+          <code>003</code> created the <code>users_auth_lookup</code> policy but{' '}
+          <strong>
+            never granted <code>SELECT</code> on <code>users</code> to{' '}
+            <code>loler_auth</code>
+          </strong>
+          . A policy says which <em>rows</em> a role may see; a GRANT says
+          whether it may touch the table at all. Both are needed, and only one
+          was written.
+        </p>
+        <p style={{ margin: '10px 0' }}>
+          The symptom is that{' '}
+          <strong>every sign-in fails with a 500</strong>, not with
+          &ldquo;email or password is incorrect&rdquo;:
+        </p>
+        <pre
+          style={{
+            background: 'rgba(128,128,128,0.15)',
+            padding: 12,
+            borderRadius: 8,
+            overflowX: 'auto',
+            fontSize: 12,
+          }}
+        >
+          {'ERROR:  permission denied for table users   (SQLSTATE 42501)'}
+        </pre>
+        <p style={{ margin: '10px 0' }}>
+          Run{' '}
+          <a href="/sql/fix-auth-users-grant.sql" download>
+            <strong>fix-auth-users-grant.sql</strong>
+          </a>{' '}
+          in the SQL Editor. It is <code>GRANT SELECT ON users TO loler_auth;</code>{' '}
+          plus an assertion, and it is idempotent — safe to run more than once.
+        </p>
+        <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
+          Why it survived verification: the development database had that grant
+          applied <strong>by hand</strong> and it was never written into a
+          migration, so the local instance worked while a database built from
+          the committed files could not log anyone in.{' '}
+          <code>verify-all.sql</code> now has a 12th check for exactly this —
+          it asserts both the grant and the policy — and it was tested against
+          the broken state to confirm it reports FAIL rather than passing
+          quietly.
+        </p>
+      </section>
+
+      <section
+        style={{
           border: '2px solid #0a7d4f',
           background: 'rgba(10,125,79,0.07)',
           borderRadius: 10,
@@ -157,7 +216,7 @@ export default function SqlPage() {
         </strong>
         <p style={{ margin: '10px 0' }}>
           <code>verify-all.sql</code> returned{' '}
-          <strong>ALL 11 CHECKS PASSED, 0 failures</strong>, with{' '}
+          <strong>ALL 11 CHECKS PASSED, 0 failures (the run on 16 Dec)</strong>, with{' '}
           <code>can_login: loler_connector</code>. Then{' '}
           <code>prove-isolation-editor.sql</code> returned{' '}
           <strong>ALL 6 CHECKS PASSED</strong> with{' '}

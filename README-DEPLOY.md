@@ -12,7 +12,7 @@ reasons behind each step are in the spec and are not repeated in full here.
 1. Supabase → new project, **region London**. Two strings, both from **Connect**:
    the direct one (`db.<ref>.supabase.co:5432`, **IPv6 only** — for `psql` and
    migrations) and the **shared pooler, transaction mode**
-   (`aws-0-eu-west-2.pooler.supabase.com:6543`, IPv4 — for Vercel).
+   (`aws-1-eu-west-2.pooler.supabase.com:6543`, IPv4 — for Vercel).
 2. SQL Editor → paste `db/roles.sql` (pure SQL, no `psql` needed). Then the
    connector password — this one file must go through `psql` on a machine with
    IPv6, because it takes a variable:
@@ -154,7 +154,7 @@ documented, and measured against this project:
 
     $ dig +short db.<ref>.supabase.co A       → (nothing)
     $ dig +short db.<ref>.supabase.co AAAA    → 2a05:d01c:1b7:9300:...
-    $ dig +short aws-0-eu-west-2.pooler.supabase.com A → 18.169.28.97, ...
+    $ dig +short aws-1-eu-west-2.pooler.supabase.com A → 13.41.42.138, ...
 
 Vercel serverless functions cannot reach an IPv6-only endpoint. So the direct
 string I recommended earlier does **not** work for a Vercel deployment, even
@@ -179,14 +179,31 @@ these resolve to different load balancers,
 
 and `aws-2` / `aws-3` do not exist. So the index is a property of your project,
 not of your region. **Copy the host from the Connect dialog** — do not compose
-it. For this project it is `aws-0-eu-west-2.pooler.supabase.com`; verify against
-what the dialog shows before you paste it into Vercel.
+it.
+
+> **Measured on the live project (16 Dec): only `aws-1` works and `aws-0` does
+> not.** `aws-0` is the index every Supabase doc example shows, and the one an
+> earlier draft of this file named, and it answers:
+>
+>     FATAL: (ENOTFOUND) tenant/user loler_connector.<ref> not found
+>
+> which reads like a wrong role or a wrong password. It is neither — it is the
+> wrong pooler cluster. `aws-1-eu-west-2.pooler.supabase.com` accepts the same
+> username and password and connects. If you get `tenant/user ... not found`
+> with a username that is definitely `[ROLE].<ref>`, try the other index
+> before touching credentials:
+>
+>     for h in aws-0 aws-1; do psql "postgresql://loler_connector.<ref>:<pw>@$h-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require" -c 'SELECT 1'; done
+>
+> A wrong host is also exactly how the deployment first failed: the app 500'd
+> on every page that touched the database, because the connection string named
+> the cluster that does not serve this project.
 
 A custom role works through the pooler. Supabase's docs: "If you connect as a
 custom role through the shared pooler, the username is `[ROLE].[PROJECT-REF]`."
 So the Vercel `DATABASE_URL` is:
 
-    postgresql://loler_connector.<project-ref>:<connector-password>@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require
+    postgresql://loler_connector.<project-ref>:<connector-password>@aws-1-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require
 
 Three things about that string, each of which causes a specific error if wrong:
 
@@ -320,7 +337,7 @@ The password here is the **`postgres`** password, from
 **Project Settings → Database → Connection string**, not the connector's.
 
     export PGPASSWORD='<postgres password>'
-    export PGHOST=aws-0-eu-west-2.pooler.supabase.com   # NOT db.<ref>.supabase.co
+    export PGHOST=aws-1-eu-west-2.pooler.supabase.com   # NOT db.<ref>.supabase.co
     export PGUSER=postgres.<project-ref>
     export PGPORT=5432
 
@@ -394,7 +411,7 @@ The five queries below are the same proof by hand, for when you have a terminal.
 Do not skip this. Five queries, all as `loler_connector`. Define the connection
 first — the pooler string is the one that works from any network:
 
-    export L='postgresql://loler_connector.<project-ref>:<connector-password>@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require'
+    export L='postgresql://loler_connector.<project-ref>:<connector-password>@aws-1-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require'
 
     -- 1. a bare connection with no tenant context must see NOTHING
     psql "$L" \
@@ -469,7 +486,7 @@ Set every variable from `.env.example` in the project's environment panel —
 never in a file in the repo. `APP_SECRET` is `openssl rand -hex 32`.
 
     # the POOLER string, not the direct one — see §1.1 for why
-    DATABASE_URL=postgresql://loler_connector.<project-ref>:<connector-password>@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require
+    DATABASE_URL=postgresql://loler_connector.<project-ref>:<connector-password>@aws-1-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require
     # serverless: one connection per instance (Supabase's own guidance)
     DB_POOL_MAX=1
     APP_SECRET=<openssl rand -hex 32>
@@ -527,7 +544,7 @@ database directly:
 
     # the pooler string works here too, and it is the one that works from an
     # IPv4-only network. Same username form as the app: loler_connector.<ref>
-    export L='postgresql://loler_connector.<project-ref>:<connector-password>@aws-0-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require'
+    export L='postgresql://loler_connector.<project-ref>:<connector-password>@aws-1-eu-west-2.pooler.supabase.com:6543/postgres?sslmode=require'
     scripts/verify-deploy.sh https://portal.larkinloler.com
 
 That section exists because of two leaks found in this project's own schema two
