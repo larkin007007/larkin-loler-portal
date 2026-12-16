@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { Shell } from '@/components/Shell';
 import { requireStaff, tenantOf, isAdmin } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
+import { staffNav } from '@/lib/nav';
 
 type AssetRow = {
   id: string;
@@ -33,24 +34,24 @@ export default async function AppHome() {
     return rows as AssetRow[];
   });
 
-  const nav = [
-    { href: '/app', label: 'Asset register' },
-    { href: '/app/examine', label: 'Capture examination' },
-    { href: '/app/queue', label: 'Upload queue' },
-    { href: '/app/inspections', label: 'Awaiting approval' },
-    ...(admin ? [{ href: '/app/customers', label: 'Customers & users' }] : []),
-  ];
-
   return (
-    <Shell nav={nav} title="Asset register" scope={admin ? 'admin' : 'examiner'}>
+    <Shell nav={staffNav(user)} title="Asset register" scope={admin ? 'admin' : 'examiner'}>
       <h1 style={{ fontSize: 26, fontWeight: 700, margin: '0 0 6px' }}>
         Asset register
       </h1>
-      <p className="muted" style={{ marginTop: 0, marginBottom: 20 }}>
+      <p className="muted" style={{ marginTop: 0, marginBottom: 12 }}>
         {assets.length} assets in this organisation, ordered by next due date.
         This list is capped at 200 rows and is not yet searchable or virtualised
         — it will not carry a 20,000-row register.
       </p>
+
+      {admin && (
+        <p style={{ margin: '0 0 20px' }}>
+          <Link href="/app/assets/new" className="btn btn-primary">
+            Add asset
+          </Link>{' '}
+        </p>
+      )}
 
       {assets.length === 0 ? (
         <div className="card" style={{ padding: 40, textAlign: 'center' }}>
@@ -79,7 +80,9 @@ export default async function AppHome() {
               {assets.map((a) => (
                 <tr key={a.id}>
                   <td className="mono" style={{ fontWeight: 600 }}>
-                    {a.asset_tag}
+                    <Link href={`/app/assets/${a.id}`} style={{ textDecoration: 'underline' }}>
+                      {a.asset_tag}
+                    </Link>
                   </td>
                   <td>{a.description}</td>
                   <td>{a.customer_name}</td>

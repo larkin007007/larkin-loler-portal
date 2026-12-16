@@ -1,0 +1,213 @@
+'use client';
+
+import { useActionState, useState } from 'react';
+import { createAsset, rotatePublicToken, type AssetState } from './actions';
+
+const EMPTY: AssetState = {};
+
+function Message({ state }: { state: AssetState }) {
+  if (state.error) {
+    return (
+      <div className="banner" role="alert" style={{ marginTop: 12 }}>
+        {state.error}
+      </div>
+    );
+  }
+  if (state.ok) {
+    return (
+      <div
+        className="card"
+        style={{
+          padding: '10px 14px',
+          marginTop: 12,
+          borderLeft: '4px solid var(--st-in-text, #0a7a45)',
+        }}
+      >
+        {state.ok}
+      </div>
+    );
+  }
+  return null;
+}
+
+/**
+ * Add an asset.
+ *
+ * The customer is chosen first because a site belongs to a customer: the site
+ * list has to narrow to the customer's own sites, so the two fields are not
+ * independent. That is why this is a client component at all — everything else
+ * in the form is a plain field.
+ */
+export function CreateAssetForm({
+  customers,
+  sites,
+}: {
+  customers: { id: string; name: string }[];
+  sites: { id: string; name: string; customer_id: string }[];
+}) {
+  const [state, action, pending] = useActionState<AssetState, FormData>(
+    createAsset,
+    EMPTY
+  );
+  const [customerId, setCustomerId] = useState('');
+
+  const visibleSites = sites.filter((s) => s.customer_id === customerId);
+
+  if (customers.length === 0) {
+    return (
+      <div className="card" style={{ padding: 20 }}>
+        <p style={{ margin: 0, fontWeight: 600 }}>No customers yet.</p>
+        <p className="muted" style={{ marginTop: 8, marginBottom: 0 }}>
+          Equipment belongs to a customer, so add one on the Customers screen
+          first.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <form action={action}>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+          gap: 14,
+        }}
+      >
+        <div className="field">
+          <label htmlFor="a-customer">Customer</label>
+          <select
+            id="a-customer"
+            name="customerId"
+            required
+            disabled={pending}
+            value={customerId}
+            onChange={(e) => setCustomerId(e.target.value)}
+          >
+            <option value="">— choose —</option>
+            {customers.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
+          <label htmlFor="a-site">Site (optional)</label>
+          <select
+            id="a-site"
+            name="siteId"
+            disabled={pending || !customerId || visibleSites.length === 0}
+          >
+            <option value="">
+              {customerId && visibleSites.length === 0
+                ? '— this customer has no sites —'
+                : '— none —'}
+            </option>
+            {visibleSites.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
+          <label htmlFor="a-tag">Asset tag</label>
+          <input
+            id="a-tag"
+            name="assetTag"
+            required
+            maxLength={64}
+            disabled={pending}
+            placeholder="e.g. FLT-002"
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="a-description">Description</label>
+          <input
+            id="a-description"
+            name="description"
+            required
+            disabled={pending}
+            placeholder="e.g. Forklift truck, 2.5t"
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="a-serial">Serial number (optional)</label>
+          <input id="a-serial" name="serialNumber" disabled={pending} />
+        </div>
+
+        <div className="field">
+          <label htmlFor="a-category">Category (optional)</label>
+          <input
+            id="a-category"
+            name="category"
+            disabled={pending}
+            placeholder="e.g. lifting accessory"
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="a-class">Equipment class (optional)</label>
+          <input
+            id="a-class"
+            name="equipmentClass"
+            disabled={pending}
+            placeholder="e.g. FLT"
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="a-swl">Safe working load, kg (optional)</label>
+          <input
+            id="a-swl"
+            name="swlKg"
+            type="number"
+            min={1}
+            disabled={pending}
+          />
+        </div>
+      </div>
+
+      <p className="muted" style={{ marginTop: 10, fontSize: 12 }}>
+        A public link (QR / NFC) is created automatically with the asset. You
+        can print its label or program a tag from the Labels screen at any time.
+      </p>
+
+      <button
+        className="btn btn-primary"
+        style={{ marginTop: 14 }}
+        disabled={pending}
+      >
+        {pending ? 'Adding…' : 'Add asset'}
+      </button>
+      <Message state={state} />
+    </form>
+  );
+}
+
+/** Rotate the public link. Administrator only. */
+export function RotateTokenButton({ id }: { id: string }) {
+  const [state, action, pending] = useActionState<AssetState, FormData>(
+    rotatePublicToken,
+    EMPTY
+  );
+
+  return (
+    <form action={action}>
+      <input type="hidden" name="id" value={id} />
+      <button
+        className="btn btn-secondary"
+        style={{ height: 30, fontSize: 12 }}
+        disabled={pending}
+      >
+        {pending ? '…' : 'Issue a new link'}
+      </button>
+      <Message state={state} />
+    </form>
+  );
+}

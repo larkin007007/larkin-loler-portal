@@ -1,0 +1,273 @@
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { headers } from 'next/headers';
+import { Shell } from '@/components/Shell';
+import { requireStaff, tenantOf, isAdmin } from '@/lib/auth';
+import { withTenant } from '@/lib/db';
+import { staffNav } from '@/lib/nav';
+import { publicUrl, shortCode, qrDataUrl } from '@/lib/labels';
+import { RotateTokenButton } from '../form';
+
+type Asset = {
+  id: string;
+  asset_tag: string;
+  serial_number: string | null;
+  description: string;
+  category: string | null;
+  equipment_class: string | null;
+  swl_kg: number | null;
+  status: string;
+  public_token: string;
+  last_examined_at: string | null;
+  next_due_at: string | null;
+  customer_name: string;
+  site_name: string | null;
+};
+
+type Inspection = {
+  id: string;
+  examination_type: string;
+  examined_at: string;
+  next_due_at: string | null;
+  result: string;
+  examiner_name: string | null;
+  certificate_state: string | null;
+};
+
+/** The origin the request arrived on, so the QR works on preview and live alike. */
+async function origin(): Promise<string> {
+  const h = await headers();
+  const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'localhost:3100';
+  const proto = h.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https');
+  return `${proto}://${host}`;
+}
+
+export default async function AssetPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = await params;
+  const user = await requireStaff();
+  const admin = isAdmin(user.role);
+
+  if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
+
+  const data = await withTenant(tenantOf(user), async (c) => {
+    const a = await c.query(
+      `SELECT a.id, a.asset_tag, a.serial_number, a.description, a.category,
+              a.equipment_class, a.swl_kg, a.status, a.public_token,
+              to_char(a.last_examined_at,'DD Mon YYYY') AS last_examined_at,
+              to_char(a.next_due_at,'DD Mon YYYY')       AS next_due_at,
+              cu.name AS customer_name, s.name AS site_name
+         FROM assets a
+         JOIN customers cu ON cu.id = a.customer_id
+         LEFT JOIN sites s ON s.id = a.site_id
+        WHERE a.id = $1 AND a.deleted_at IS NULL`,
+      [id]
+    );
+    if (a.rows.length === 0) return null;
+
+    const i = await c.query(
+      `SELECT i.id, i.examination_type,
+              to_char(i.examined_at,'DD Mon YYYY') AS examined_at,
+              to_char(i.next_due_at,'DD Mon YYYY') AS next_due_at,
+              i.result, u.name AS examiner_name,
+              EXISTS (SELECT 1 FROM documents d
+                       WHERE d.owner_inspection_id = i.id
+                         AND d.document_type = 'certificate') AS has_cert
+         FROM inspections i
+         LEFT JOIN users u ON u.id = i.examiner_id
+        WHERE i.asset_id = $1
+        ORDER BY i.examined_at DESC
+        LIMIT 25`,
+      [id]
+    );
+
+    return {
+      asset: a.rows[0] as Asset,
+      inspections: i.rows as (Inspection & { has_cert: boolean })[],
+    };
+  });
+
+  if (!data) notFound();
+  const { asset, inspections } = data;
+
+  const base = await origin();
+  const link = publicUrl(base, asset.public_token);
+  const qr = await qrDataUrl(link);
+
+  return (
+    <Shell nav={staffNav(user)} title={asset.asset_tag} scope={admin ? 'admin' : 'examiner'}>
+      <p style={{ margin: '0 0 4px' }}>
+        <Link href="/app" className="muted" style={{ fontSize: 12 }}>
+          ← Asset register
+        </Link>
+      </p>
+
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'flex-start',
+          gap: 16,
+          flexWrap: 'wrap',
+          marginBottom: 20,
+        }}
+      >
+        <div>
+          <h1 style={{ fontSize: 26, fontWeight: 700, margin: '0 0 6px' }}>
+            {asset.asset_tag}
+          </h1>
+          <p className="muted" style={{ margin: 0 }}>
+            {asset.description} · {asset.customer_name}
+            {asset.site_name ? ` · ${asset.site_name}` : ''}
+          </p>
+        </div>
+        <span className={`pill pill-${asset.status}`} style={{ fontSize: 13 }}>
+          {asset.status.replace(/_/g, ' ')}
+        </span>
+      </div>
+
+      {/* --- identity ------------------------------------------------------ */}
+      <div className="card" style={{ padding: 20, marginBottom: 16 }}>
+        <h2 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 14px' }}>Identity</h2>
+        <dl
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+            gap: 14,
+            margin: 0,
+          }}
+        >
+          {[
+            ['Serial number', asset.serial_number ?? '—'],
+            ['Category', asset.category ?? '—'],
+            ['Equipment class', asset.equipment_class ?? '—'],
+            ['Safe working load', asset.swl_kg ? `${asset.swl_kg} kg` : '—'],
+            ['Last examined', asset.last_examined_at ?? 'never'],
+            ['Next due', asset.next_due_at ?? '—'],
+          ].map(([k, v]) => (
+            <div key={k}>
+              <dt className="muted" style={{ fontSize: 11, marginBottom: 3 }}>
+                {k}
+              </dt>
+              <dd style={{ margin: 0, fontWeight: 600 }}>{v}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+
+      {/* --- public link / label ------------------------------------------- */}
+      <div className="card" style={{ padding: 20, marginBottom: 16 }}>
+        <h2 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 6px' }}>
+          Public link and label
+        </h2>
+        <p className="muted" style={{ margin: '0 0 16px', fontSize: 12 }}>
+          Staff-only view. This is what the QR code encodes and what goes on an
+          NFC tag. The public page shows status, description, asset tag, safe
+          working load, last examined, next due and owner — nothing else.
+        </p>
+
+        <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={qr}
+            alt={`QR code for ${asset.asset_tag}`}
+            width={150}
+            height={150}
+            style={{ border: '1px solid var(--border)', borderRadius: 6, background: '#fff' }}
+          />
+          <div style={{ minWidth: 260, flex: 1 }}>
+            <div className="muted" style={{ fontSize: 11, marginBottom: 3 }}>
+              Short code (type this if the sticker is damaged)
+            </div>
+            <div
+              className="mono"
+              style={{ fontSize: 24, fontWeight: 700, letterSpacing: '0.08em', marginBottom: 14 }}
+            >
+              {shortCode(asset.public_token)}
+            </div>
+
+            <div className="muted" style={{ fontSize: 11, marginBottom: 3 }}>
+              Public URL (this is what the tag is programmed with)
+            </div>
+            <code
+              className="mono"
+              style={{ fontSize: 12, wordBreak: 'break-all', display: 'block', marginBottom: 14 }}
+            >
+              {link}
+            </code>
+
+            <div className="muted" style={{ fontSize: 11, marginBottom: 3 }}>
+              Full token
+            </div>
+            <code className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>
+              {asset.public_token}
+            </code>
+
+            {admin && (
+              <>
+                <div style={{ marginTop: 16, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <Link
+                    href={`/app/labels?ids=${asset.id}`}
+                    className="btn btn-secondary"
+                    style={{ height: 30, fontSize: 12, display: 'inline-flex', alignItems: 'center' }}
+                  >
+                    Print label
+                  </Link>
+                  <RotateTokenButton id={asset.id} />
+                </div>
+                <p className="muted" style={{ marginTop: 8, fontSize: 11 }}>
+                  Issuing a new link immediately retires this one — any label
+                  already printed will stop resolving.
+                </p>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* --- examination history -------------------------------------------- */}
+      <div className="card" style={{ overflow: 'hidden' }}>
+        <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0, padding: '18px 20px 12px' }}>
+          Examination history
+        </h2>
+        {inspections.length === 0 ? (
+          <p className="muted" style={{ padding: '0 20px 20px', margin: 0 }}>
+            No examinations recorded against this asset yet.
+          </p>
+        ) : (
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Examined</th>
+                <th>Type</th>
+                <th>Examiner</th>
+                <th>Result</th>
+                <th>Next due</th>
+                <th>Certificate</th>
+              </tr>
+            </thead>
+            <tbody>
+              {inspections.map((i) => (
+                <tr key={i.id}>
+                  <td className="mono">{i.examined_at}</td>
+                  <td>{i.examination_type}</td>
+                  <td>{i.examiner_name ?? '—'}</td>
+                  <td>
+                    <span className={`pill pill-${i.result}`}>
+                      {i.result.replace(/_/g, ' ')}
+                    </span>
+                  </td>
+                  <td className="mono">{i.next_due_at ?? '—'}</td>
+                  <td className="mono muted">{i.has_cert ? 'issued' : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </Shell>
+  );
+}

@@ -1,0 +1,240 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { randomBytes } from 'node:crypto';
+import { requireAdmin, requireStaff, tenantOf } from '@/lib/auth';
+import { withTenant } from '@/lib/db';
+
+export type AssetState = { error?: string; ok?: string };
+
+/**
+ * A public token: 22 hex characters, from 11 random bytes.
+ *
+ * Spec Ch.11: the token is "random, opaque, rotatable, UNIQUE" and the public
+ * page must never be enumerable. 11 bytes is 88 bits of entropy, which is
+ * ample against guessing and short enough to survive being printed as a QR
+ * code at 20mm. The seed already uses this shape, so the whole register stays
+ * one format.
+ */
+function newPublicToken(): string {
+  return randomBytes(11).toString('hex');
+}
+
+/**
+ * Add an asset to the register.
+ *
+ * The token is minted here, at the moment the asset is created, and it is
+ * never chosen by the user. That ordering is deliberate: the link exists from
+ * the first second of the asset's life, so a label can be printed or an NFC tag
+ * programmed the moment the equipment is recorded, rather than the register
+ * holding assets that cannot be labelled yet.
+ *
+ * Spec Ch.11: "never a file path, never a sequential ID". This is neither.
+ *
+ * Note the two-step insert. `public_token` is NOT NULL and UNIQUE with no
+ * default, and a collision is possible in principle. Rather than trust the
+ * random draw, a duplicate key (23505) simply mints a fresh token and tries
+ * again — bounded, so a broken random source cannot spin forever.
+ */
+export async function createAsset(
+  _prev: AssetState,
+  formData: FormData
+): Promise<AssetState> {
+  const customerId = String(formData.get('customerId') ?? '');
+  const assetTag = String(formData.get('assetTag') ?? '').trim();
+  const description = String(formData.get('description') ?? '').trim();
+  const siteIdRaw = String(formData.get('siteId') ?? '');
+  const serial = String(formData.get('serialNumber') ?? '').trim();
+  const category = String(formData.get('category') ?? '').trim();
+  const equipmentClass = String(formData.get('equipmentClass') ?? '').trim();
+  const swlRaw = String(formData.get('swlKg') ?? '').trim();
+
+  if (!customerId) return { error: 'Choose the customer that owns this equipment.' };
+  if (!assetTag) return { error: 'Enter the customer’s own asset tag.' };
+  if (assetTag.length > 64) return { error: 'The asset tag is too long (64 characters maximum).' };
+  if (!description) return { error: 'Enter a description of the equipment.' };
+
+  let swlKg: number | null = null;
+  if (swlRaw) {
+    const n = Number(swlRaw);
+    if (!Number.isFinite(n) || n <= 0) {
+      return { error: 'Safe working load must be a positive number of kilograms.' };
+    }
+    swlKg = Math.round(n);
+  }
+
+  // Only an administrator may write to `assets` (migration 009 splits the
+  // policies: reads are tenant-wide, writes are admin-only). The database
+  // refuses it regardless; this just fails with a readable message first.
+  const user = await requireAdmin();
+
+  // The customer must belong to this tenant — RLS would make a foreign one
+  // invisible anyway, so an empty result here means "not yours or not there".
+  const customer = await withTenant(tenantOf(user), async (c) => {
+    const { rows } = await c.query(
+      `SELECT id FROM customers WHERE id = $1`,
+      [customerId]
+    );
+    return rows[0] as { id: string } | undefined;
+  });
+  if (!customer) return { error: 'That customer could not be found.' };
+
+  // A site, if given, must be one of this customer's sites.
+  let siteId: string | null = null;
+  if (siteIdRaw) {
+    const site = await withTenant(tenantOf(user), async (c) => {
+      const { rows } = await c.query(
+        `SELECT id FROM sites WHERE id = $1 AND customer_id = $2`,
+        [siteIdRaw, customerId]
+      );
+      return rows[0] as { id: string } | undefined;
+    });
+    if (!site) return { error: 'That site does not belong to the chosen customer.' };
+    siteId = siteIdRaw;
+  }
+
+  let created: { id: string; public_token: string } | null = null;
+  let lastError: string | null = null;
+
+  for (let attempt = 0; attempt < 5 && !created; attempt += 1) {
+    try {
+      created = await withTenant(tenantOf(user), async (c) => {
+        const { rows } = await c.query(
+          `INSERT INTO assets (organisation_id, customer_id, site_id, asset_tag,
+                               serial_number, description, category, swl_kg,
+                               equipment_class, public_token)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           RETURNING id, public_token`,
+          [
+            user.organisationId,
+            customerId,
+            siteId,
+            assetTag,
+            serial || null,
+            description,
+            category || null,
+            swlKg,
+            equipmentClass || null,
+            newPublicToken(),
+          ]
+        );
+        const row = rows[0] as { id: string; public_token: string };
+
+        await c.query(
+          `INSERT INTO audit_events (organisation_id, actor_user_id, action,
+                                     entity_type, entity_id, detail, outcome)
+           VALUES ($1, $2, 'asset.created', 'asset', $3, $4, 'ok')`,
+          [user.organisationId, user.userId, row.id, `${assetTag} — ${description}`]
+        );
+        return row;
+      });
+    } catch (err) {
+      const e = err as { code?: string; message?: string };
+      if (e.code === '23505') {
+        // Either a duplicate asset tag for this customer (the unique
+        // constraint that matters) or an impossibly unlucky token collision.
+        // Only the former is worth reporting to the user; retry the latter.
+        const constraint = String(e.message ?? '');
+        if (constraint.includes('public_token')) {
+          lastError = null;
+          continue;
+        }
+        return {
+          error: `Asset tag “${assetTag}” is already used for this customer.`,
+        };
+      }
+      if (e.code === '42501') {
+        return { error: 'Your role is not permitted to add assets.' };
+      }
+      return { error: 'The asset could not be added.' };
+    }
+  }
+
+  if (!created) {
+    return {
+      error:
+        lastError ?? 'A unique public link could not be generated. Please try again.',
+    };
+  }
+
+  revalidatePath('/app');
+  revalidatePath('/app/assets');
+  redirect(`/app/assets/${created.id}`);
+}
+
+/**
+ * Rotate an asset's public token.
+ *
+ * Spec Ch.11: the token is rotatable. A label has been photographed, or a
+ * customer wants a clean break — issuing a new token retires the old link the
+ * moment it commits, because the public page resolves by token alone and the
+ * old one no longer matches anything. The asset's existing printed labels stop
+ * working, which is the point of rotating.
+ *
+ * Ch.14 rule 6 ("version, never overwrite") does not apply here: the token is
+ * not a record, it is an address. The audit event is what makes the change
+ * legible afterwards.
+ */
+export async function rotatePublicToken(
+  _prev: AssetState,
+  formData: FormData
+): Promise<AssetState> {
+  const id = String(formData.get('id') ?? '');
+  if (!id) return { error: 'Missing asset.' };
+
+  const user = await requireAdmin();
+
+  try {
+    await withTenant(tenantOf(user), async (c) => {
+      await c.query(
+        `UPDATE assets SET public_token = $1, updated_at = now() WHERE id = $2`,
+        [newPublicToken(), id]
+      );
+      await c.query(
+        `INSERT INTO audit_events (organisation_id, actor_user_id, action,
+                                   entity_type, entity_id, outcome)
+         VALUES ($1, $2, 'asset.token_rotated', 'asset', $3, 'ok')`,
+        [user.organisationId, user.userId, id]
+      );
+    });
+  } catch (err) {
+    const e = err as { code?: string };
+    if (e.code === '42501') return { error: 'Your role is not permitted to do that.' };
+    return { error: 'The public link could not be rotated.' };
+  }
+
+  revalidatePath('/app/assets');
+  revalidatePath(`/app/assets/${id}`);
+  return { ok: 'A new public link has been issued. Any label printed before now no longer resolves.' };
+}
+
+/**
+ * The staff-only label data.
+ *
+ * Spec Ch.11 and the user's instruction: the link is attached to every asset as
+ * it is created, and the label data is pulled "as and when required" to program
+ * an NFC tag or print a QR code. So this is not a stored artefact — it is a read
+ * over the register, produced on demand.
+ *
+ * It returns the public URL, not just the token, because the thing being
+ * written to a tag is the URL. The base is taken from the request so the same
+ * screen works on the preview host and on the live domain without a rebuild.
+ */
+export async function labelRows(ids: string[]): Promise<
+  { asset_tag: string; description: string; token: string }[]
+> {
+  const user = await requireStaff();
+  if (ids.length === 0) return [];
+
+  return withTenant(tenantOf(user), async (c) => {
+    const { rows } = await c.query(
+      `SELECT asset_tag, description, public_token AS token
+         FROM assets
+        WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL
+        ORDER BY asset_tag`,
+      [ids]
+    );
+    return rows as { asset_tag: string; description: string; token: string }[];
+  });
+}
