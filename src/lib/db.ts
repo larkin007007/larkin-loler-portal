@@ -219,3 +219,25 @@ export async function closePool(): Promise<void> {
   if (pool) await pool.end();
   pool = null;
 }
+
+/**
+ * Run as the platform administrator, with the session's role set to
+ * `platform_admin`.
+ *
+ * This is NOT the ordinary path and it is not a permission that can be granted
+ * to an `admin`. The two functions it is used for — wipe_preview and
+ * wipe_organisation (migration 011) — are SECURITY DEFINER and re-read the
+ * actor's users row themselves, so a forged app.role achieves nothing:
+ * `assert_platform_admin()` asks the database who you really are.
+ *
+ * `SET LOCAL ROLE loler_app` is still applied. The application never talks to
+ * Postgres as anything that bypasses RLS; the wipe reaches across tenants only
+ * through those two functions, which is the point — the exception is one named
+ * function, not a widened role.
+ */
+export async function withPlatformAdmin<T>(
+  ctx: TenantContext,
+  fn: (client: PoolClient) => Promise<T>
+): Promise<T> {
+  return await withTenant({ ...ctx, role: 'platform_admin' }, fn);
+}
