@@ -3,6 +3,7 @@ import { Shell } from '@/components/Shell';
 import { requireStaff, tenantOf, isAdmin } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 import { staffNav } from '@/lib/nav';
+import { statusLabel } from '@/lib/status';
 
 type AssetRow = {
   id: string;
@@ -45,13 +46,16 @@ export default async function AppHome() {
         — it will not carry a 20,000-row register.
       </p>
 
-      {admin && (
-        <p style={{ margin: '0 0 20px' }}>
-          <Link href="/app/assets/new" className="btn btn-primary">
-            Add asset
-          </Link>{' '}
-        </p>
-      )}
+      {/* Every staff role may add an asset. Migration 014 widened the INSERT
+          policy to include examiners: the person standing at a piece of
+          equipment that is not on the register is the person best placed to
+          record it. The page still calls requireStaff(), and the database
+          still refuses anyone else. */}
+      <p style={{ margin: '0 0 20px' }}>
+        <Link href="/app/assets/new" className="btn btn-primary">
+          Add asset
+        </Link>
+      </p>
 
       {assets.length === 0 ? (
         <div className="card" style={{ padding: 40, textAlign: 'center' }}>
@@ -89,7 +93,7 @@ export default async function AppHome() {
                   <td className="muted">{a.site_name ?? '—'}</td>
                   <td>
                     <span className={`pill pill-${a.status}`}>
-                      {a.status.replace(/_/g, ' ')}
+                      {statusLabel(a.status)}
                     </span>
                   </td>
                   <td className="mono">{a.next_due_at ?? '—'}</td>

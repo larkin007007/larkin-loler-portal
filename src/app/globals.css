@@ -78,6 +78,14 @@ a:hover { text-decoration: underline; }
 .pill-overdue     { background: var(--st-overdue-bg);  border-color: var(--st-overdue-border);  color: var(--st-overdue-text); }
 .pill-out_of_service { background: var(--st-oos-bg); border-color: var(--st-oos-border); color: var(--st-oos-text); }
 
+/* never_tested: an asset nobody has examined. Same instruction as out of
+   service — DO NOT USE — but not the same event, so it is the neutral/void
+   treatment rather than the quarantine one: nothing has been condemned, the
+   examination simply has not happened. It is deliberately NOT a green-ish
+   variant of in_test, because it must not read as a pass. */
+.pill-never_tested { background: var(--st-void-bg); border-color: var(--st-void-border); color: var(--st-void-text); }
+.pill-never_tested::before { content: '✕'; font-weight: 700; }
+
 /* the status pill must never animate (Ch.5 motion contract) */
 @media (prefers-reduced-motion: no-preference) {
   .pill { transition: none !important; }
@@ -212,6 +220,8 @@ table.data tbody tr:hover { background: var(--surface-sunken); }
   --st-oos-text:    #ffffff;
   --st-inactive-bg: oklch(0.28 0.005 250); --st-inactive-border: oklch(0.45 0.01 250);
   --st-inactive-text: oklch(0.72 0.01 250);
+  --st-void-bg:     oklch(0.26 0.01 85);  --st-void-border:   oklch(0.5 0.02 85);
+  --st-void-text:   oklch(0.88 0.03 85);
 }
 
 [data-theme="hivis"] {
@@ -220,4 +230,5 @@ table.data tbody tr:hover { background: var(--surface-sunken); }
   --st-overdue-bg:  #ffe0e2;  --st-overdue-border: #d4000f;  --st-overdue-text: #8c0009;
   --st-oos-bg:      #000000;  --st-oos-border:     #d4000f;  --st-oos-text:     #ffffff;
   --st-inactive-bg: #eeeeee;  --st-inactive-border:#111111; --st-inactive-text:#333333;
+  --st-void-bg:     #111111;  --st-void-border:   #111111;  --st-void-text:   #ffffff;
 }

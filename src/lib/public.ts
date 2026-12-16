@@ -20,7 +20,12 @@ import { withPublicRole } from './db';
  * visible, reviewable edit in a migration rather than a silent leak.
  */
 
-export type PublicStatus = 'in_test' | 'due_soon' | 'overdue' | 'out_of_service';
+export type PublicStatus =
+  | 'never_tested'
+  | 'in_test'
+  | 'due_soon'
+  | 'overdue'
+  | 'out_of_service';
 
 export type PublicAsset = {
   status: PublicStatus;

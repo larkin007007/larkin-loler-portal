@@ -6,6 +6,7 @@ import { requireStaff, tenantOf, isAdmin } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 import { staffNav } from '@/lib/nav';
 import { publicUrl, shortCode, qrDataUrl } from '@/lib/labels';
+import { statusLabel, isDoNotUse } from '@/lib/status';
 import { RotateTokenButton } from '../form';
 
 type Asset = {
@@ -146,9 +147,46 @@ export default async function AssetPage({
           </p>
         </div>
         <span className={`pill pill-${asset.status}`} style={{ fontSize: 13 }}>
-          {asset.status.replace(/_/g, ' ')}
+          {statusLabel(asset.status)}
         </span>
       </div>
+
+      {/* An asset nobody has examined, or one taken out of service, says so in
+          the largest thing on the page. Spec Ch.8's liability rule is written
+          for the public page, but the instruction is the same here: the person
+          about to use the kit must not have to read a small pill to find out. */}
+      {isDoNotUse(asset.status) && (
+        <div
+          className="banner"
+          role="alert"
+          style={{
+            marginBottom: 16,
+            fontSize: 15,
+            fontWeight: 700,
+            background: 'var(--st-oos-bg)',
+            borderColor: 'var(--st-oos-border)',
+            color: 'var(--st-oos-text)',
+          }}
+        >
+          {asset.status === 'never_tested'
+            ? 'DO NOT USE — this equipment has never been examined. No thorough examination is on record.'
+            : 'DO NOT USE — this equipment is out of service.'}
+        </div>
+      )}
+
+      {/* Examine it now. An examiner who has just added a piece of equipment
+          should not have to go hunting for the capture screen — Ch.7's whole
+          argument is that the person is standing in front of the machine. */}
+      {asset.status === 'never_tested' && (
+        <p style={{ margin: '0 0 20px' }}>
+          <Link
+            href={`/app/examine?asset=${asset.id}`}
+            className="btn btn-primary"
+          >
+            Examine this equipment now
+          </Link>
+        </p>
+      )}
 
       {/* --- identity ------------------------------------------------------ */}
       <div className="card" style={{ padding: 20, marginBottom: 16 }}>

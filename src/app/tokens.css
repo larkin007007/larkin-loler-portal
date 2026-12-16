@@ -50,6 +50,14 @@
   --st-inactive-border: oklch(0.7 0.01 250);
   --st-inactive-text: oklch(0.35 0.01 250);
 
+  /* never_tested — no examination on record. NOT a pass and NOT a quarantine:
+     the neutral "nothing has been established" treatment. Grey on purpose — it
+     must not read as the green of in test. */
+  --st-void-bg:       oklch(0.93 0.004 85);
+  --st-void-border:   oklch(0.62 0.01 85);
+  --st-void-text:     oklch(0.32 0.01 85);
+  --st-void-solid:    oklch(0.45 0.01 85);
+
   /* ---- Type ---- one family + mono, tabular figures for data */
   --font-sans: "IBM Plex Sans", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;

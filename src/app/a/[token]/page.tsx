@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 
 import { getPublicAsset, type PublicStatus } from '@/lib/public';
+import { STATUS_BANNER } from '@/lib/status';
 import { submitRecordRequest } from './actions';
 import '../a.css';
 
@@ -47,32 +48,16 @@ export async function generateMetadata({
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-/** Word + glyph per state. Never colour alone (Ch.8, Ch.5). */
-const STATUS_COPY: Record<
+/** Word + glyph per state. Never colour alone (Ch.8, Ch.5).
+ *
+ * The table lives in src/lib/status.ts so the public page, the register and the
+ * customer portal cannot disagree about what a state is called. It gained a
+ * fifth entry — never_tested — when Larkin pointed out that a newly added asset
+ * was displaying as IN TEST without anyone having examined it. */
+const STATUS_COPY = STATUS_BANNER as Record<
   PublicStatus,
   { word: string; glyph: string; sub: string }
-> = {
-  in_test: {
-    word: 'IN TEST',
-    glyph: '✓',
-    sub: 'A current thorough examination is in place for this equipment.',
-  },
-  due_soon: {
-    word: 'DUE SOON',
-    glyph: '!',
-    sub: 'The next thorough examination is due shortly. Arrange it before the due date.',
-  },
-  overdue: {
-    word: 'OVERDUE',
-    glyph: '!',
-    sub: 'The thorough examination date has passed. Do not rely on this equipment until it is examined.',
-  },
-  out_of_service: {
-    word: 'OUT OF SERVICE',
-    glyph: '✕',
-    sub: 'Do not use this equipment. It has been taken out of service.',
-  },
-};
+>;
 
 /** Plain dates, no jargon abbreviations (Ch.8 rank 3). */
 function plainDate(iso: string | null): string {
@@ -129,7 +114,11 @@ export default async function PublicAssetPage({
     );
   }
 
-  const copy = STATUS_COPY[asset.status] ?? STATUS_COPY.in_test;
+  // An unknown status is NOT assumed to be in test. The old fallback said
+  // STATUS_COPY.in_test, which meant a state the page did not recognise would
+  // render as a pass — the one direction this page must never fail in. Fail
+  // towards "not verified" instead.
+  const copy = STATUS_COPY[asset.status] ?? STATUS_COPY.never_tested;
   const swl = grams(asset.swl_kg);
 
   return (

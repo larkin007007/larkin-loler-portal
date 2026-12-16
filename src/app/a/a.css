@@ -67,6 +67,32 @@
   opacity: 0.92;
 }
 
+/* never_tested: no examination on record. Treated as a "do not use" banner for
+   the same reason out_of_service is — an asset nobody has examined has not been
+   passed by anybody. Full width, high contrast, explicit instruction. It is
+   visually distinct from out_of_service (quarantine is black/red, this is the
+   void grey) so a scanner can tell "condemned" from "not yet looked at", but
+   both say DO NOT USE. */
+.pub-status.never_tested {
+  background: var(--surface-inverse);
+  border-color: var(--surface-inverse);
+  border-width: var(--bw-4);
+  color: var(--text-inverse);
+  padding: var(--sp-8) var(--sp-5);
+}
+.pub-status.never_tested .word {
+  font-size: var(--fs-2xl);
+  line-height: var(--lh-2xl);
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+}
+.pub-status.never_tested .sub {
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
+  font-weight: var(--fw-bold);
+  opacity: 1;
+}
+
 .pub-status.in_test {
   background: var(--st-intest-bg);
   border-color: var(--st-intest-border);

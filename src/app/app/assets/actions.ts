@@ -64,10 +64,11 @@ export async function createAsset(
     swlKg = Math.round(n);
   }
 
-  // Only an administrator may write to `assets` (migration 009 splits the
-  // policies: reads are tenant-wide, writes are admin-only). The database
-  // refuses it regardless; this just fails with a readable message first.
-  const user = await requireAdmin();
+  // Any staff member may add an asset (migration 014). An examiner records
+  // equipment they have found on site; an administrator onboards it from the
+  // office. Whoever it is, the database policy is the control — this only gets
+  // a readable message in front of the failure.
+  const user = await requireStaff();
 
   // The customer must belong to this tenant — RLS would make a foreign one
   // invisible anyway, so an empty result here means "not yours or not there".
@@ -160,6 +161,15 @@ export async function createAsset(
 
   revalidatePath('/app');
   revalidatePath('/app/assets');
+
+  // An examiner who has just recorded a piece of equipment is standing in front
+  // of it. Send them straight into the examination rather than back to a
+  // register they then have to read the asset out of. Larkin, 16 Dec 2026:
+  // "upon adding an asset as an inspector it should ask to perform test
+  // straight away."
+  if (user.role === 'examiner') {
+    redirect(`/app/examine?asset=${created.id}`);
+  }
   redirect(`/app/assets/${created.id}`);
 }
 
@@ -183,6 +193,10 @@ export async function rotatePublicToken(
   const id = String(formData.get('id') ?? '');
   if (!id) return { error: 'Missing asset.' };
 
+  // Rotating the public link is an UPDATE, and UPDATE on assets is still
+  // administrator-only (migration 014 widened INSERT only). Keep the page gate
+  // honest rather than letting an examiner reach a button that the database
+  // will refuse.
   const user = await requireAdmin();
 
   try {
