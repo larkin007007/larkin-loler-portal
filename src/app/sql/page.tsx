@@ -206,11 +206,31 @@ export default function SqlPage() {
           prove the isolation is in force. One query does that — paste it in
           the SQL Editor and press Run:
         </p>
-        <p style={{ margin: '10px 0' }}>
-          <a href="/sql/verify.sql" download>
-            <strong>verify.sql</strong>
+        <p style={{ margin: '10px 0', fontSize: 16 }}>
+          <a href="/sql/verify-all.sql" download>
+            <strong>verify-all.sql</strong>
           </a>{' '}
-          — five result sets, every row must say <code>PASS</code>.
+          ← <strong>run this one</strong>
+        </p>
+        <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
+          It is <strong>one single statement</strong>, so it cannot be
+          half-run: press Run and you get one table of 12 rows. Every row must
+          say <code>PASS</code>, and the last row must read{' '}
+          <code>ALL 11 CHECKS PASSED</code>. The <code>detail</code> column shows
+          the actual numbers — <code>18 of 18 tables</code>,{' '}
+          <code>2 of 2 views</code>, <code>0 of 18 tables readable by
+          loler_public</code> — so you can see it measured something rather
+          than just printing PASS.
+        </p>
+        <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
+          <a href="/sql/verify.sql" download>
+            <code>verify.sql</code>
+          </a>{' '}
+          is the same checks written as six separate statements returning detail
+          per object — useful if you want to see every role and every table
+          named. But if your editor only runs the statement under the cursor
+          you would see just one of the six, so <strong>prefer
+          verify-all.sql</strong>.
         </p>
         <p style={{ margin: '10px 0', fontSize: 14, opacity: 0.85 }}>
           It checks: the four roles have the right attributes (only the

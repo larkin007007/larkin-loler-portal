@@ -31,6 +31,7 @@ cp "$SQL_SRC/db/state-check.sql" "$OUT/0-state-check.sql"
 #   prove-isolation.sql the one that matters, run as loler_connector over psql
 #                       — with no tenant context the app role must see zero rows.
 cp "$SQL_SRC/db/verify.sql"          "$OUT/verify.sql"
+cp "$SQL_SRC/db/verify-all.sql"      "$OUT/verify-all.sql"
 cp "$SQL_SRC/db/prove-isolation.sql" "$OUT/prove-isolation.sql"
 
 i=3
