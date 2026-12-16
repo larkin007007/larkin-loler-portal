@@ -264,3 +264,30 @@ export function objectStore(): ObjectStore {
 export function storageIsEphemeral(): boolean {
   return driver() === 'local';
 }
+
+/**
+ * True when issuing a certificate would put its bytes somewhere that will not
+ * survive — i.e. the local driver on a deployed host.
+ *
+ * The distinction matters. On a laptop, /tmp is fine: it is how the whole app
+ * is developed and tested, and refusing there would make the certificate flow
+ * impossible to work on at all. On Vercel, /tmp is per-instance and
+ * per-invocation — a certificate written now is gone by the time anyone
+ * clicks download, and the client has been handed a statutory record nobody
+ * can produce.
+ *
+ * `VERCEL` is set by the platform (any value). That is the signal used, rather
+ * than NODE_ENV: the local preview also runs a production build, and checking
+ * NODE_ENV would break the very flow this guards. STORAGE_REQUIRE_DURABLE is
+ * an explicit override for a self-hosted container on an ephemeral root.
+ */
+export function certificateStorageIsDurable(): boolean {
+  // Read through a variable, not `process.env.VERCEL` literally: the bundler
+  // folds a literal `process.env.X` to its build-time value, and this app is
+  // built without VERCEL set — so the guard would silently never fire on the
+  // one host that needs it.
+  const env = process.env;
+  const deployed = Boolean(env['VERCEL']) || env['STORAGE_REQUIRE_DURABLE'] === '1';
+  if (!deployed) return true; // nowhere it can be lost: /tmp is the intended store
+  return driver() === 's3';
+}

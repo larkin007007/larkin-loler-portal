@@ -2,7 +2,7 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { withTenant, type TenantContext } from '@/lib/db';
-import { objectStore } from '@/lib/storage';
+import { objectStore, certificateStorageIsDurable } from '@/lib/storage';
 import { renderCertificate, certificateReference } from '@/lib/certificate';
 
 /**
@@ -54,8 +54,18 @@ type InspectionRow = {
   customer_id: string;
   asset_id: string;
   examination_type: string;
-  examined_at: string;
-  next_due_at: string;
+  /**
+   * node-postgres returns `timestamptz` as a Date object, not a string — the
+   * type below was wrong, and that wrongness was a live bug: `new Date(info.
+   * next_due_at + 'T00:00:00Z')` stringified a Date to "Tue Jun 15 2027
+   * 00:00:00 GMT+0000..." and appended a timezone, which is `Invalid Date`,
+   * and every certificate render threw RangeError: Invalid time value.
+   *
+   * Both are Date. `next_due_at` is a `date` column, which node-postgres also
+   * parses to a Date (midnight UTC).
+   */
+  examined_at: Date;
+  next_due_at: Date;
   result: 'pass' | 'pass_defects' | 'fail';
   form_data: Record<string, unknown> | null;
   examiner_id: string;
@@ -77,6 +87,22 @@ export async function issueCertificate(
   inspectionId: string,
   approvedByName: string
 ): Promise<IssueOutcome> {
+  // ------------------------------------------------- refuse to issue blind ---
+  //
+  // A certificate is a statutory record whose bytes are the point. If the
+  // object store is the local driver on an ephemeral filesystem, those bytes
+  // are written to /tmp and are gone at the next deploy — leaving a `documents`
+  // row that points at nothing and a client holding a certificate the portal
+  // cannot produce.
+  //
+  // Issuing is irreversible (Ch.10: "treat it as a statutory act"), so this
+  // refuses BEFORE anything is written: no review row, no document row, no
+  // asset status change. The examination simply stays in the approval queue
+  // until storage is configured, which is a state it can be recovered from.
+  if (!certificateStorageIsDurable()) {
+    return { ok: false, reason: 'storage_not_persistent' };
+  }
+
   // ---------------------------------------------------------------- read ---
   const info = await withTenant(ctx, async (c) => {
     const { rows } = await c.query<InspectionRow>(
@@ -119,8 +145,18 @@ export async function issueCertificate(
     };
   }
 
-  const nextDue = new Date(`${info.next_due_at}T00:00:00Z`);
-  const examinedAt = new Date(info.examined_at);
+  const nextDue = info.next_due_at instanceof Date
+    ? info.next_due_at
+    : new Date(`${info.next_due_at}T00:00:00Z`);
+  const examinedAt = info.examined_at instanceof Date
+    ? info.examined_at
+    : new Date(info.examined_at);
+
+  if (Number.isNaN(nextDue.getTime()) || Number.isNaN(examinedAt.getTime())) {
+    // Rather than render a certificate with no next-due date — which is a
+    // statutory record with a hole in it — refuse.
+    return { ok: false, reason: 'invalid_dates' };
+  }
 
   // ------------------------------------------------------ render + store ---
   const reference = certificateReference(info.id);

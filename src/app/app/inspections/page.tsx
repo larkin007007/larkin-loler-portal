@@ -1,6 +1,7 @@
 import { Shell } from '@/components/Shell';
 import { requireStaff, tenantOf, isAdmin } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
+import { certificateStorageIsDurable } from '@/lib/storage';
 import { approveInspection, returnInspection } from './actions';
 
 type Row = {
@@ -32,6 +33,7 @@ export default async function InspectionsPage({ searchParams }: Props) {
   const user = await requireStaff();
   const admin = isAdmin(user.role);
   const flash = await searchParams;
+  const ephemeral = !certificateStorageIsDurable();
 
   const rows = await withTenant(tenantOf(user), async (c) => {
     const { rows } = await c.query(
@@ -91,6 +93,23 @@ export default async function InspectionsPage({ searchParams }: Props) {
         {awaiting.length} awaiting · {decided.length} decided
       </p>
 
+      {ephemeral && (
+        <div
+          className="banner"
+          role="alert"
+          style={{ marginBottom: 20, display: 'block' }}
+        >
+          <strong>Certificates cannot be issued yet.</strong>{' '}
+          <span className="muted">
+            File storage is on the temporary local driver, so a certificate PDF
+            would be written to a filesystem that is wiped on the next deploy.
+            Approving is refused until object storage is configured — set{' '}
+            <code className="mono">STORAGE_DRIVER=s3</code> and the bucket
+            credentials. Your examinations are safe and stay in this queue.
+          </span>
+        </div>
+      )}
+
       {flash.issued && (
         <div
           className="card"
@@ -126,7 +145,9 @@ export default async function InspectionsPage({ searchParams }: Props) {
                 ? 'That examination could not be found.'
                 : flash.issue === 'lost_the_race'
                   ? 'Another administrator approved it at the same moment.'
-                  : `Reason: ${flash.issue}`}
+                  : flash.issue === 'storage_not_persistent'
+                    ? 'File storage is not configured for a live deployment, so the certificate’s bytes could not be kept. Nothing was written and the examination is still waiting.'
+                    : `Reason: ${flash.issue}`}
           </span>
         </div>
       )}

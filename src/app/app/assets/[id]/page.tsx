@@ -84,14 +84,35 @@ export default async function AssetPage({
       [id]
     );
 
+    const d = await c.query(
+      `SELECT d.id, d.document_type, d.filename, d.bytes,
+              d.revision, to_char(d.review_due_at,'DD Mon YYYY') AS review_due_at,
+              d.visibility, to_char(d.ingested_at,'DD Mon YYYY') AS ingested_at
+         FROM documents d
+        WHERE d.owner_asset_id = $1 AND d.deleted_at IS NULL
+        ORDER BY d.ingested_at DESC
+        LIMIT 50`,
+      [id]
+    );
+
     return {
       asset: a.rows[0] as Asset,
       inspections: i.rows as (Inspection & { has_cert: boolean })[],
+      docs: d.rows as {
+        id: string;
+        document_type: string;
+        filename: string;
+        bytes: number;
+        revision: string | null;
+        review_due_at: string | null;
+        visibility: string;
+        ingested_at: string;
+      }[],
     };
   });
 
   if (!data) notFound();
-  const { asset, inspections } = data;
+  const { asset, inspections, docs } = data;
 
   const base = await origin();
   const link = publicUrl(base, asset.public_token);
@@ -226,6 +247,81 @@ export default async function AssetPage({
             )}
           </div>
         </div>
+      </div>
+
+      {/* --- documents ------------------------------------------------------ */}
+      <div className="card" style={{ overflow: 'hidden', marginBottom: 16 }}>
+        <h2
+          style={{
+            fontSize: 16,
+            fontWeight: 700,
+            margin: 0,
+            padding: '18px 20px 12px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
+        >
+          Documents
+          {admin && (
+            <Link
+              href="/app/documents"
+              className="btn btn-secondary"
+              style={{ height: 28, fontSize: 12, padding: '0 10px' }}
+            >
+              Upload
+            </Link>
+          )}
+        </h2>
+        {docs.length === 0 ? (
+          <p className="muted" style={{ padding: '0 20px 20px', margin: 0 }}>
+            No manuals, safety data sheets or photographs held against this
+            asset.
+          </p>
+        ) : (
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th>File</th>
+                <th>Revision</th>
+                <th>Review due</th>
+                <th>Seen by</th>
+                <th>Added</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {docs.map((d) => (
+                <tr key={d.id}>
+                  <td className="muted" style={{ fontSize: 11 }}>
+                    {d.document_type}
+                  </td>
+                  <td style={{ fontWeight: 600 }}>{d.filename}</td>
+                  <td className="mono">{d.revision ?? '—'}</td>
+                  <td className="mono">{d.review_due_at ?? '—'}</td>
+                  <td className="muted" style={{ fontSize: 11 }}>
+                    {d.visibility === 'internal' ? 'staff only' : d.visibility}
+                  </td>
+                  <td className="mono muted">{d.ingested_at}</td>
+                  <td>
+                    <a
+                      className="btn btn-secondary"
+                      style={{ height: 28, fontSize: 12, padding: '0 10px' }}
+                      href={
+                        d.document_type === 'certificate'
+                          ? `/api/certificates/${d.id}`
+                          : `/api/documents/${d.id}`
+                      }
+                    >
+                      Download
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
 
       {/* --- examination history -------------------------------------------- */}

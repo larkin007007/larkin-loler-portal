@@ -15,6 +15,8 @@ export function staffNav(user: SessionUser): { href: string; label: string }[] {
     { href: '/app/examine', label: 'Capture examination' },
     { href: '/app/queue', label: 'Upload queue' },
     { href: '/app/inspections', label: 'Awaiting approval' },
+    { href: '/app/certificates', label: 'Certificates' },
+    { href: '/app/documents', label: 'Documents' },
     { href: '/app/labels', label: 'Labels' },
     ...(admin
       ? [
