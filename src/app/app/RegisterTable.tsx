@@ -14,6 +14,8 @@ import {
   type ColumnKey,
   type RegisterRow,
 } from '@/lib/register-columns';
+import { PAGE_SIZES } from '@/lib/register-page';
+import { FILTER_KEYS, type RegisterFilter } from '@/lib/register-params';
 import { addToQueue, setCustomer, setSite, type BulkResult } from './register-actions';
 
 /**
@@ -24,27 +26,48 @@ import { addToQueue, setCustomer, setSite, type BulkResult } from './register-ac
  * "Dense tables, keyboard shortcuts, multi-select, filters that persist, CSV in
  * and out. Optimise for throughput."
  *
+ * PAGED, AND A SELECTION THAT SPANS PAGES — changed 17 Dec 2026
+ *
+ * Larkin: "select all from the current page as well as all pages to enable any
+ * change, push or print commands". So there are two levels of "all":
+ *
+ *   the header checkbox      — every row ON THIS PAGE.
+ *   the "select all N" link  — every row MATCHING THE FILTER, on every page.
+ *
+ * The second is not a list of ids in the browser: it is a flag. When the flag is
+ * on, the bulk bar sends the FILTER to the server and the server rebuilds the
+ * set with the same buildWhere() the screen used. That keeps a 100,000-row
+ * selection one small request instead of a 3.6 MB form post, and it means the
+ * server never takes a caller's word for which rows are in "everything".
+ *
+ * Rows ticked off while the flag is on are sent as exclusions.
+ *
  * WHAT STATE LIVES WHERE, AND WHY
  *
- *   sort, direction, filter  -> the URL. A filtered register is a thing you
- *                               send to somebody ("here are the overdue ones at
- *                               Harcourt"). A filter held in component state
- *                               cannot be sent, cannot be bookmarked, and is
- *                               lost by the back button. The URL also means the
- *                               export link is the same URL with a different
- *                               path — the file cannot disagree with the screen,
- *                               because they are the same query string.
- *   which columns            -> localStorage. A personal view preference, not
- *                               something to share. Persisted so the view
- *                               survives a reload (Ch.4: "filters that persist").
- *   which rows are ticked    -> component state, cleared whenever the result
- *                               set changes. A ticked box that is no longer on
- *                               screen is how people delete the wrong thing.
+ *   sort, direction, filter,
+ *   page, page size         -> the URL. A filtered register is a thing you send
+ *                              to somebody ("here are the overdue ones at
+ *                              Harcourt, page 3"). A filter held in component
+ *                              state cannot be sent, cannot be bookmarked, and
+ *                              is lost by the back button. The URL also means
+ *                              the export link is the same URL with a different
+ *                              path — the file cannot disagree with the screen,
+ *                              because they are the same query string.
+ *   which columns           -> localStorage. A personal view preference, not
+ *                              something to share. Persisted so the view
+ *                              survives a reload (Ch.4: "filters that persist").
+ *   which rows are ticked   -> component state, cleared whenever the result set
+ *                              changes (a page turn, a filter, a sort). Except
+ *                              when "all matching" is on, where the selection is
+ *                              the filter itself and survives paging.
  */
 
 type Props = {
   rows: RegisterRow[];
-  truncated: boolean;
+  total: number;
+  page: number;
+  pageCount: number;
+  pageSize: number;
   facets: {
     statuses: string[];
     categories: string[];
@@ -53,8 +76,8 @@ type Props = {
   customers: { id: string; name: string }[];
   sites: { id: string; name: string; customer_id: string }[];
   isAdmin: boolean;
-  /** the register's row cap, shown when the list is cut short */
-  limit: number;
+  /** the filter, as the server read it — the bulk bar echoes it back for "all" */
+  filter: RegisterFilter;
 };
 
 /** The state of the bulk bar's most recent action. */
@@ -62,12 +85,15 @@ const EMPTY: BulkResult = {};
 
 export function RegisterTable({
   rows,
-  truncated,
+  total,
+  page,
+  pageCount,
+  pageSize,
   facets,
   customers,
   sites,
   isAdmin,
-  limit,
+  filter,
 }: Props) {
   const router = useRouter();
   const params = useSearchParams();
@@ -79,7 +105,17 @@ export function RegisterTable({
   const [colsLoaded, setColsLoaded] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
 
+  /** Ticked on this page. */
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  /**
+   * "Every row matching the filter, on every page."
+   *
+   * Held as a flag rather than an id list. `excluded` are the rows the person
+   * ticked back off after pressing it.
+   */
+  const [allMatching, setAllMatching] = useState(false);
+  const [excluded, setExcluded] = useState<Set<string>>(new Set());
+
   const [notice, setNotice] = useState<{ ok?: string; error?: string } | null>(null);
 
   // Remember the view. Read in an effect, not in the initial state: this
@@ -95,13 +131,28 @@ export function RegisterTable({
     window.localStorage.setItem(COLUMN_STORAGE_KEY, JSON.stringify(cols));
   }, [cols, colsLoaded]);
 
-  // A ticked box that scrolls off the ends of a new result set is a bug
-  // waiting to happen: the bulk bar would say "3 selected" and act on rows the
-  // person can no longer see. Clear on any change of result set.
+  // A ticked box that scrolls off the ends of a new result set is a bug waiting
+  // to happen: the bulk bar would say "3 selected" and act on rows the person
+  // can no longer see. Clear on any change of result set — but a page turn is
+  // NOT a change of result set when "all matching" is on, and in that case the
+  // selection is not these ids anyway.
   const rowsKey = useMemo(() => rows.map((r) => r.id).join(','), [rows]);
   useEffect(() => {
     setSelected(new Set());
   }, [rowsKey]);
+
+  // The filter, as a stable string, so "the view changed" can be detected.
+  const filterKey = useMemo(
+    () => JSON.stringify(FILTER_KEYS.map((k) => filter[k] ?? null)),
+    [filter]
+  );
+  // A filter or sort change invalidates an "all matching" selection: the set it
+  // named no longer exists. Paging does not — that is the whole point.
+  const viewKey = `${filterKey}|${sort}|${dir}`;
+  useEffect(() => {
+    setAllMatching(false);
+    setExcluded(new Set());
+  }, [viewKey]);
 
   const visibleCols = useMemo(
     () => cols.filter((k) => k in COLUMN_BY_KEY).map((k) => COLUMN_BY_KEY[k]),
@@ -115,8 +166,10 @@ export function RegisterTable({
       const next = new URLSearchParams(params.toString());
       if (value === null || value === '') next.delete(name);
       else next.set(name, value);
-      // `sort` and `dir` travel together: changing the column resets the
-      // direction to ascending, which is what a click on a new heading means.
+      // A filter or page-size change goes back to page 1: staying on page 7 of
+      // a filter that now has 2 pages shows an empty table and looks broken.
+      // A page turn is the only thing that should set `page` itself.
+      if (name !== 'page') next.delete('page');
       router.replace(`/app${next.toString() ? `?${next}` : ''}`, { scroll: false });
     },
     [params, router]
@@ -127,34 +180,75 @@ export function RegisterTable({
       const next = new URLSearchParams(params.toString());
       next.set('sort', key);
       next.delete('dir');
+      next.delete('page');
       router.replace(`/app?${next}`, { scroll: false });
       return;
     }
-    setParam('dir', dir === 'asc' ? 'desc' : 'asc');
+    const next = new URLSearchParams(params.toString());
+    if (dir === 'asc') next.set('dir', 'desc');
+    else next.delete('dir');
+    next.delete('page');
+    router.replace(`/app?${next}`, { scroll: false });
   }
 
-  const hasFilter = [
-    'q',
-    'customerId',
-    'siteId',
-    'status',
-    'category',
-    'equipmentClass',
-    'swlMin',
-    'swlMax',
-  ].some((k) => params.get(k));
+  function goToPage(n: number) {
+    const next = new URLSearchParams(params.toString());
+    if (n <= 1) next.delete('page');
+    else next.set('page', String(n));
+    router.replace(`/app${next.toString() ? `?${next}` : ''}`, { scroll: false });
+  }
+
+  const hasFilter = FILTER_KEYS.some((k) => params.get(k));
 
   /* ------------------------------------------------------- bulk selection -- */
 
-  const allSelected = rows.length > 0 && selected.size === rows.length;
+  const pageIds = useMemo(() => rows.map((r) => r.id), [rows]);
 
-  function toggleAll() {
-    setSelected(
-      allSelected ? new Set() : new Set(rows.map((r) => r.id))
-    );
+  /**
+   * How many rows are selected, as best the screen can know.
+   *
+   * With "all matching" on it is the total minus the exclusions — the server
+   * has the real number and the action's reply reports it, but the bar needs a
+   * number to say.
+   */
+  const selectedCount = allMatching
+    ? Math.max(0, total - excluded.size)
+    : selected.size;
+
+  const allOnPageSelected = useMemo(() => {
+    if (allMatching) return rows.every((r) => !excluded.has(r.id));
+    return rows.length > 0 && selected.size === rows.length;
+  }, [allMatching, excluded, rows, selected]);
+
+  const someOnPageSelected = useMemo(() => {
+    if (allMatching) return rows.some((r) => !excluded.has(r.id));
+    return selected.size > 0;
+  }, [allMatching, excluded, rows, selected]);
+
+  function toggleAllOnPage() {
+    if (allMatching) {
+      // Everything is already in. Unticking the page excludes all of it.
+      setExcluded((prev) => {
+        const next = new Set(prev);
+        if (allOnPageSelected) pageIds.forEach((id) => next.add(id));
+        else pageIds.forEach((id) => next.delete(id));
+        return next;
+      });
+      return;
+    }
+    setSelected(allOnPageSelected ? new Set() : new Set(pageIds));
   }
 
   function toggleOne(id: string) {
+    if (allMatching) {
+      setExcluded((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      return;
+    }
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -163,26 +257,31 @@ export function RegisterTable({
     });
   }
 
+  function selectAllMatching() {
+    setAllMatching(true);
+    setExcluded(new Set());
+    setSelected(new Set());
+  }
+
+  function clearSelection() {
+    setAllMatching(false);
+    setExcluded(new Set());
+    setSelected(new Set());
+  }
+
+  const isChecked = (id: string): boolean =>
+    allMatching ? !excluded.has(id) : selected.has(id);
+
   /* -------------------------------------------------------- export links --- */
 
   const exportCols = cols.filter((k) => k !== 'photo').join(',');
 
-  // The export query string is the SCREEN's query string plus the columns.
-  // Built from the same `params`, so it cannot drift.
+  // The export query string is the SCREEN's query string plus the columns —
+  // but NOT the page. "Export" means the whole filtered list; the page window
+  // is a thing you are looking at, not a thing you are exporting.
   const exportQuery = useMemo(() => {
     const q = new URLSearchParams();
-    for (const k of [
-      'q',
-      'customerId',
-      'siteId',
-      'status',
-      'category',
-      'equipmentClass',
-      'swlMin',
-      'swlMax',
-      'sort',
-      'dir',
-    ]) {
+    for (const k of [...FILTER_KEYS, 'sort', 'dir']) {
       const v = params.get(k);
       if (v) q.set(k, v);
     }
@@ -190,7 +289,17 @@ export function RegisterTable({
     return q.toString();
   }, [params, exportCols]);
 
-  const pdfSelected = `${exportQuery}&ids=${[...selected].join(',')}`;
+  /** The ids to print, expressed the way the PDF route understands. */
+  const pdfHref = useMemo(() => {
+    if (allMatching) {
+      // The filter names the set. Exclusions travel as their own parameter so
+      // the route does not have to guess.
+      const q = new URLSearchParams(exportQuery);
+      if (excluded.size > 0) q.set('excludeIds', [...excluded].join(','));
+      return `/api/register/pdf?${q.toString()}`;
+    }
+    return `/api/register/pdf?${exportQuery}&ids=${[...selected].join(',')}`;
+  }, [allMatching, exportQuery, excluded, selected]);
 
   return (
     <>
@@ -225,30 +334,24 @@ export function RegisterTable({
         </div>
       ) : null}
 
-      {selected.size > 0 ? (
+      {selectedCount > 0 ? (
         <BulkBar
-          selected={[...selected]}
+          count={selectedCount}
+          mode={allMatching ? 'all' : 'ids'}
+          ids={allMatching ? [...excluded] : [...selected]}
+          filter={filter}
+          total={total}
           customers={customers}
           sites={sites}
           isAdmin={isAdmin}
-          pdfHref={`/api/register/pdf?${pdfSelected}`}
+          pdfHref={pdfHref}
+          onClear={clearSelection}
           onDone={(r) => {
             setNotice(r);
-            setSelected(new Set());
+            clearSelection();
           }}
           onKeep={() => setNotice(null)}
         />
-      ) : null}
-
-      {truncated ? (
-        <p
-          className="muted"
-          style={{ marginTop: 0, marginBottom: 10, fontSize: 12 }}
-        >
-          Showing the first {limit} assets. Narrow the filter to see the rest —
-          the register is not yet virtualised, so it will not carry a 20,000-row
-          list.
-        </p>
       ) : null}
 
       <div className="card" style={{ overflow: 'hidden' }}>
@@ -260,16 +363,16 @@ export function RegisterTable({
                   <input
                     type="checkbox"
                     aria-label={
-                      allSelected ? 'Clear the selection' : 'Select all rows'
+                      allOnPageSelected ? 'Clear the selection' : 'Select all rows'
                     }
-                    checked={allSelected}
+                    checked={allOnPageSelected}
                     // A half-ticked box is how a person sees there is a
                     // selection further down the list. It is an ARIA state,
                     // not a CSS trick.
                     ref={(el) => {
-                      if (el) el.indeterminate = selected.size > 0 && !allSelected;
+                      if (el) el.indeterminate = someOnPageSelected && !allOnPageSelected;
                     }}
-                    onChange={toggleAll}
+                    onChange={toggleAllOnPage}
                     style={{ width: 16, height: 16, cursor: 'pointer' }}
                   />
                 </th>
@@ -298,13 +401,13 @@ export function RegisterTable({
               {rows.map((a) => (
                 <tr
                   key={a.id}
-                  className={selected.has(a.id) ? 'row-selected' : undefined}
+                  className={isChecked(a.id) ? 'row-selected' : undefined}
                 >
                   <td style={{ paddingRight: 0 }}>
                     <input
                       type="checkbox"
                       aria-label={`Select ${a.asset_tag}`}
-                      checked={selected.has(a.id)}
+                      checked={isChecked(a.id)}
                       onChange={() => toggleOne(a.id)}
                       style={{ width: 16, height: 16, cursor: 'pointer' }}
                     />
@@ -325,10 +428,7 @@ export function RegisterTable({
                     </p>
                     <p className="muted" style={{ marginTop: 8, marginBottom: 0 }}>
                       {hasFilter ? (
-                        <Link
-                          href="/app"
-                          style={{ textDecoration: 'underline' }}
-                        >
+                        <Link href="/app" style={{ textDecoration: 'underline' }}>
                           Clear the filter
                         </Link>
                       ) : (
@@ -342,7 +442,170 @@ export function RegisterTable({
           </table>
         </div>
       </div>
+
+      {/* The "select all" prompt, under the table where the eye lands after
+          ticking the header box. Only offered when there is a wider set to
+          select — on a single page it would select exactly what the header box
+          already selected. */}
+      {!allMatching && total > rows.length && selected.size > 0 ? (
+        <p className="sel-all">
+          {selected.size === rows.length ? (
+            <>
+              All {rows.length} on this page are selected.{' '}
+            </>
+          ) : (
+            <>
+              {selected.size} selected on this page.{' '}
+            </>
+          )}
+          <button type="button" className="linkish" onClick={selectAllMatching}>
+            Select all {total.toLocaleString('en-GB')} matching this filter
+          </button>
+        </p>
+      ) : null}
+
+      {allMatching ? (
+        <p className="sel-all" role="status">
+          <strong>
+            All {selectedCount.toLocaleString('en-GB')} assets matching this
+            filter are selected
+          </strong>
+          {total > rows.length ? ', on every page' : ''}.
+          {excluded.size > 0
+            ? ` ${excluded.size} excluded.`
+            : ' Unticking a row removes it from the selection.'}{' '}
+          <button type="button" className="linkish" onClick={clearSelection}>
+            Clear
+          </button>
+        </p>
+      ) : null}
+
+      <Pager
+        page={page}
+        pageCount={pageCount}
+        pageSize={pageSize}
+        total={total}
+        rowsOnPage={rows.length}
+        onGo={goToPage}
+        onPageSize={(n) => setParam('pageSize', String(n))}
+      />
     </>
+  );
+}
+
+/* --------------------------------------------------------------- pager --- */
+
+/**
+ * The pager.
+ *
+ * Page numbers are the mechanism, so they are the thing on screen: first, last,
+ * the current page and a window of three around it. A row of 1,000 tiny buttons
+ * helps nobody.
+ *
+ * Note the button rather than a link for the page numbers: the whole view is in
+ * the URL and router.replace() keeps the browser history clean, so a person
+ * flicking through nine pages does not have to press Back nine times to leave.
+ */
+function Pager({
+  page,
+  pageCount,
+  pageSize,
+  total,
+  rowsOnPage,
+  onGo,
+  onPageSize,
+}: {
+  page: number;
+  pageCount: number;
+  pageSize: number;
+  total: number;
+  rowsOnPage: number;
+  onGo: (n: number) => void;
+  onPageSize: (n: number) => void;
+}) {
+  if (total === 0) return null;
+
+  const first = (page - 1) * pageSize + 1;
+  const last = first + rowsOnPage - 1;
+
+  // Pages to show: 1, the current ±1, and the last — plus ellipses where a
+  // number is missing.
+  const wanted = new Set<number>([1, pageCount]);
+  for (let i = page - 1; i <= page + 1; i++) {
+    if (i >= 1 && i <= pageCount) wanted.add(i);
+  }
+  const numbers = [...wanted].sort((a, b) => a - b);
+
+  const shown: (number | 'gap')[] = [];
+  let prev = 0;
+  for (const n of numbers) {
+    if (prev && n - prev > 1) shown.push('gap');
+    shown.push(n);
+    prev = n;
+  }
+
+  return (
+    <div className="pager" role="navigation" aria-label="Pages">
+      <span className="pager-count">
+        {first.toLocaleString('en-GB')}–{last.toLocaleString('en-GB')} of{' '}
+        {total.toLocaleString('en-GB')}
+      </span>
+
+      <span style={{ flex: '1 1 auto' }} />
+
+      <label className="pager-size">
+        Rows
+        <select
+          className="reg-input reg-input-num"
+          value={pageSize}
+          onChange={(e) => onPageSize(Number(e.target.value))}
+          aria-label="Rows per page"
+        >
+          {PAGE_SIZES.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => onGo(page - 1)}
+        disabled={page <= 1}
+      >
+        ‹ Prev
+      </button>
+
+      {shown.map((n, i) =>
+        n === 'gap' ? (
+          <span key={`gap${i}`} className="pager-gap" aria-hidden="true">
+            …
+          </span>
+        ) : (
+          <button
+            key={n}
+            type="button"
+            className={`btn btn-secondary pager-num${n === page ? ' pager-cur' : ''}`}
+            onClick={() => onGo(n)}
+            aria-current={n === page ? 'page' : undefined}
+            aria-label={`Page ${n}`}
+          >
+            {n.toLocaleString('en-GB')}
+          </button>
+        )
+      )}
+
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => onGo(page + 1)}
+        disabled={page >= pageCount}
+      >
+        Next ›
+      </button>
+    </div>
   );
 }
 
@@ -460,6 +723,7 @@ function RegisterToolbar({
     const next = new URLSearchParams(params.toString());
     if (value) next.set(name, value);
     else next.delete(name);
+    next.delete('page');
     router.replace(`/app${next.toString() ? `?${next}` : ''}`, { scroll: false });
   }
 
@@ -575,6 +839,7 @@ function RegisterToolbar({
             if (v) next.set(k, v);
             else next.delete(k);
           }
+          next.delete('page');
           router.replace(`/app${next.toString() ? `?${next}` : ''}`, {
             scroll: false,
           });
@@ -732,31 +997,54 @@ function ColumnsPanel({
 /* ------------------------------------------------------------- bulk bar --- */
 
 function BulkBar({
-  selected,
+  count,
+  mode,
+  ids,
+  filter,
+  total,
   customers,
   sites,
   isAdmin,
   pdfHref,
+  onClear,
   onDone,
   onKeep,
 }: {
-  selected: string[];
+  count: number;
+  mode: 'ids' | 'all';
+  /** the ticked ids, or — in 'all' mode — the ones ticked back off */
+  ids: string[];
+  filter: RegisterFilter;
+  total: number;
   customers: Props['customers'];
   sites: Props['sites'];
   isAdmin: boolean;
   pdfHref: string;
+  onClear: () => void;
   onDone: (r: BulkResult) => void;
   onKeep: () => void;
 }) {
-  const n = selected.length;
-  const [mode, setMode] = useState<'none' | 'customer' | 'site'>('none');
+  const [open, setOpen] = useState<'none' | 'customer' | 'site'>('none');
 
-  // A hidden input carries the selection into each server action. The checkboxes
-  // are in the table above; a form per action would have to duplicate them, so
-  // the ids are written once here.
-  const ids = selected.map((id) => (
+  // A hidden input carries each id into the server action. In 'all' mode these
+  // are the exclusions, and `mode=all` tells the server the rest of the story.
+  const idInputs = ids.map((id) => (
     <input key={id} type="hidden" name="ids" value={id} />
   ));
+
+  // The filter, so the server can rebuild "everything matching" for itself.
+  const filterInputs =
+    mode === 'all' ? (
+      <>
+        <input type="hidden" name="mode" value="all" />
+        {FILTER_KEYS.map((k) => {
+          const v = filter[k as keyof RegisterFilter];
+          return v === undefined ? null : (
+            <input key={k} type="hidden" name={`f_${k}`} value={String(v)} />
+          );
+        })}
+      </>
+    ) : null;
 
   return (
     <form
@@ -765,14 +1053,25 @@ function BulkBar({
       aria-label="Bulk actions on the selected assets"
     >
       <strong style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
-        {n} selected
+        {count.toLocaleString('en-GB')} selected
+        {mode === 'all' ? (
+          <span className="muted" style={{ fontWeight: 400 }}>
+            {' '}
+            of {total.toLocaleString('en-GB')}
+          </span>
+        ) : null}
       </strong>
-      {ids}
+      {idInputs}
+      {filterInputs}
+
+      <button type="button" className="btn btn-secondary" onClick={onClear}>
+        Clear
+      </button>
 
       <QueueForm onDone={onDone} />
 
       <a className="btn btn-secondary" href={pdfHref} target="_blank" rel="noopener">
-        Print these {n}
+        Print these {count.toLocaleString('en-GB')}
       </a>
 
       {isAdmin ? (
@@ -780,14 +1079,14 @@ function BulkBar({
           <button
             type="button"
             className="btn btn-secondary"
-            onClick={() => setMode(mode === 'customer' ? 'none' : 'customer')}
+            onClick={() => setOpen(open === 'customer' ? 'none' : 'customer')}
           >
             Change customer
           </button>
           <button
             type="button"
             className="btn btn-secondary"
-            onClick={() => setMode(mode === 'site' ? 'none' : 'site')}
+            onClick={() => setOpen(open === 'site' ? 'none' : 'site')}
           >
             Change location
           </button>
@@ -798,11 +1097,15 @@ function BulkBar({
         </span>
       )}
 
-      {mode === 'customer' ? (
-        <CustomerForm customers={customers} onDone={onDone} onCancel={() => setMode('none')} />
+      {open === 'customer' ? (
+        <CustomerForm
+          customers={customers}
+          onDone={onDone}
+          onCancel={() => setOpen('none')}
+        />
       ) : null}
-      {mode === 'site' ? (
-        <SiteForm sites={sites} onDone={onDone} onCancel={() => setMode('none')} />
+      {open === 'site' ? (
+        <SiteForm sites={sites} onDone={onDone} onCancel={() => setOpen('none')} />
       ) : null}
     </form>
   );

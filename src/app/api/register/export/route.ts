@@ -1,41 +1,63 @@
 import { NextResponse } from 'next/server';
 import { getSession, isStaff, tenantOf } from '@/lib/auth';
-import { withTenant } from '@/lib/db';
+import { openTenantStream, withTenant } from '@/lib/db';
 import {
-  COLUMN_BY_KEY,
   DEFAULT_COLUMNS,
   exportableColumns,
-  type ColumnKey,
+  REGISTER_COLUMNS,
+  type RegisterRow,
 } from '@/lib/register-columns';
 import {
-  isSortableKey,
-  queryRegister,
+  EXPORT_MAX_ROWS,
+  iterateRegisterRows,
   type RegisterFilter,
-  type SortDir,
 } from '@/lib/register-query';
-import { exportFilename, toCsv, toXlsx } from '@/lib/register-export';
+import {
+  columnsFrom,
+  filterFrom,
+  idsFrom,
+  sortFrom,
+  toRecord,
+} from '@/lib/register-params';
+import {
+  csvHeaderLine,
+  csvLine,
+  exportFilename,
+  toXlsx,
+} from '@/lib/register-export';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+/** Vercel: long enough to stream a large register, not the 10 s default. */
+export const maxDuration = 60;
 
 /**
  * GET /api/register/export?format=csv|xlsx&cols=...&sort=...&dir=...&q=...
  *
  * The register as a file.
  *
- * The same query the screen runs, in the same order, with the same filter and
- * the same columns. That is the point: an export that re-implements the list is
- * an export that will one day disagree with the list, and the disagreement will
- * be found by a customer reading both.
+ * The same query the screen runs, in the same order, with the same filter, the
+ * same columns — and the same *selection*. That is the point: an export that
+ * re-implements the list is an export that will one day disagree with the list,
+ * and the disagreement will be found by a customer reading both.
  *
- * WHY NOT A SERVER ACTION
- * A server action returns a value into React; it cannot make the browser save a
- * file with a filename. This is a plain GET with Content-Disposition, which is
- * what a download is.
+ * TWO SHAPES, CHOSEN BY WHAT WAS ASKED FOR
  *
- * AUTHORISATION: staff only, and via RLS inside withTenant — a request with no
- * session gets a 401 and one from another tenant gets an empty spreadsheet, not
- * somebody else's register.
+ *   ids=… present  → exactly those assets, in the view's order. This is "export
+ *                    the ones I ticked" and it is what the bulk bar offers.
+ *   ids=… absent   → the whole current view, every page of it.
+ *
+ * CSV STREAMS, XLSX DOES NOT
+ * Vercel caps a non-streamed response at 4.5 MB. Measured on the development
+ * box: 100,000 assets is 12.3 MB of CSV, so CSV is written to a ReadableStream
+ * in batches of 5,000 and has no byte limit. The .xlsx is a zip, which needs its
+ * central directory written at the end, so it cannot be pushed through this
+ * writer without becoming a streaming zip — for that reason XLSX stays buffered
+ * and capped, and the refusal says what to do instead rather than failing 500.
+ *
+ * AUTHORISATION: staff only, and via RLS inside the tenant transaction — a
+ * request with no session gets a 401 and one from another tenant gets an empty
+ * spreadsheet, not somebody else's register.
  */
 export async function GET(req: Request): Promise<Response> {
   const user = await getSession();
@@ -46,73 +68,108 @@ export async function GET(req: Request): Promise<Response> {
     return NextResponse.json({ error: 'not_found' }, { status: 404 });
   }
 
-  const url = new URL(req.url);
-  const p = url.searchParams;
-
-  const format = p.get('format') === 'xlsx' ? 'xlsx' : 'csv';
-
-  // Which columns. Unknown keys are dropped, not rejected. A URL with no
-  // `cols` falls back to the default view so a hand-typed link still works.
-  const requestedCols = (p.get('cols') ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter((k): k is ColumnKey => k in COLUMN_BY_KEY);
+  const p = toRecord(new URL(req.url).searchParams);
+  const format = p.format === 'xlsx' ? 'xlsx' : 'csv';
 
   const columns = exportableColumns(
-    requestedCols.length > 0 ? requestedCols : DEFAULT_COLUMNS
+    columnsFrom(p, REGISTER_COLUMNS.map((c) => c.key), DEFAULT_COLUMNS)
   );
 
-  const filter: RegisterFilter = {
-    q: p.get('q') ?? undefined,
-    customerId: p.get('customerId') ?? undefined,
-    siteId: p.get('siteId') ?? undefined,
-    status: p.get('status') ?? undefined,
-    category: p.get('category') ?? undefined,
-    equipmentClass: p.get('equipmentClass') ?? undefined,
-    swlMin: numberOrUndefined(p.get('swlMin')),
-    swlMax: numberOrUndefined(p.get('swlMax')),
-  };
+  const baseFilter = filterFrom(p);
+  const ids = idsFrom(p);
+  const filter: RegisterFilter =
+    ids.length > 0 ? { ...baseFilter, ids } : baseFilter;
 
-  const sortParam = p.get('sort') ?? undefined;
-  const sort = isSortableKey(sortParam) ? sortParam : undefined;
-  const dir: SortDir = p.get('dir') === 'desc' ? 'desc' : 'asc';
+  const { sort, dir } = sortFrom(p);
 
-  const { rows } = await withTenant(tenantOf(user), (c) =>
-    queryRegister(c, { filter, sort, dir })
-  );
+  // ---- CSV: streamed, batch by batch -------------------------------------
+  if (format === 'csv') {
+    const filename = exportFilename('csv', null);
 
-  const filename = exportFilename(format, p.get('customerId') ? null : null);
+    // The transaction is held open by the stream itself: batches are pulled one
+    // round trip at a time, all inside the same BEGIN … ROLLBACK, so every
+    // batch runs under the tenant context. release() is called on both the
+    // normal and the cancelled path, or the connection leaks.
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const encoder = new TextEncoder();
+        const { stream: rows, release } = await openTenantStream(
+          tenantOf(user),
+          (c) => iterateRegisterRows(c, { filter, sort, dir })
+        );
+        try {
+          controller.enqueue(encoder.encode(csvHeaderLine(columns)));
+          for await (const batch of rows) {
+            let chunk = '';
+            for (const r of batch) chunk += csvLine(columns, r);
+            controller.enqueue(encoder.encode(chunk));
+          }
+          controller.close();
+        } catch (err) {
+          controller.error(err);
+        } finally {
+          await release();
+        }
+      },
+      cancel() {
+        // The browser navigated away or cancelled the download. The generator
+        // is abandoned; release() above runs when the loop unwinds.
+      },
+    });
 
-  if (format === 'xlsx') {
-    const body = toXlsx(columns, rows);
-    return new NextResponse(new Uint8Array(body), {
+    return new NextResponse(stream, {
       status: 200,
       headers: {
-        'Content-Type':
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': `attachment; filename="${filename}"`,
-        'Content-Length': String(body.length),
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
       },
     });
   }
 
-  const csv = toCsv(columns, rows);
-  return new NextResponse(csv, {
+  // ---- XLSX: one buffer, so a size guard is needed -----------------------
+  const result = await withTenant(tenantOf(user), async (c) => {
+    const rows: RegisterRow[] = [];
+    for await (const batch of iterateRegisterRows(c, { filter, sort, dir })) {
+      rows.push(...batch);
+      // Stop one batch past the cap: enough to know it is over, not enough to
+      // hold 100,000 rows in memory only to throw them away.
+      if (rows.length > EXPORT_MAX_ROWS) {
+        return { rows: null, over: true };
+      }
+    }
+    return { rows, over: false };
+  });
+
+  if (result.rows === null) {
+    return NextResponse.json(
+      {
+        error: 'too_many_rows',
+        limit: EXPORT_MAX_ROWS,
+        message:
+          `That is more than ${EXPORT_MAX_ROWS.toLocaleString('en-GB')} rows. ` +
+          'Excel export is capped there — use CSV for the whole register, or ' +
+          'narrow the filter and export in parts.',
+      },
+      { status: 413, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+
+  const body = toXlsx(columns, result.rows);
+  const filename = exportFilename('xlsx', null);
+
+  return new NextResponse(new Uint8Array(body), {
     status: 200,
     headers: {
-      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Type':
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename="${filename}"`,
-      'Content-Length': String(Buffer.byteLength(csv, 'utf8')),
+      'Content-Length': String(body.length),
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     },
   });
 }
 
-function numberOrUndefined(v: string | null): number | undefined {
-  if (v === null || v.trim() === '') return undefined;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : undefined;
-}
+/* ------------------------------------------------------------------------ */

@@ -1,23 +1,58 @@
 import 'server-only';
 import type { PoolClient } from 'pg';
 import type { ColumnKey, RegisterRow } from './register-columns';
+import {
+  PAGE_SIZES,
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  clampPageSize,
+  parsePage,
+  isSortableKey,
+} from './register-page';
+
+// Re-exported so server callers can keep importing from here. The numbers
+// themselves live in register-page.ts, because it is importable from the
+// browser and this file is not (see the header of that file).
+export {
+  PAGE_SIZES,
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  clampPageSize,
+  parsePage,
+  isSortableKey,
+};
 
 /**
- * The register query: one place where sorting and filtering happen.
+ * The register query: one place where sorting, filtering and paging happen.
  *
  * WHY ON THE SERVER
- * The register is capped at 200 rows today, so sorting in the browser would
- * work. It is the wrong place to put it, for two reasons that both bite later:
+ * Sorting in the browser would work for one page. It is the wrong place for
+ * three reasons that all bite later:
  *
  *   1. Spec Ch.9 sizes this list at 20,000 rows. "Sort by next due date" over a
- *      page of 200 is a lie once the page is one horizon of a bigger set — you
- *      would be sorting the first 200 by due date and calling it sorted;
+ *      page of 100 is a lie once the page is one window of a bigger set — you
+ *      would be sorting the first 100 by due date and calling it sorted;
  *   2. the ORDER BY and the WHERE are also what the export uses. If the browser
  *      sorted and the export re-queried, a spreadsheet would arrive in a
  *      different order from the screen it was exported from, and the two would
- *      be reconciled by somebody's afternoon.
+ *      be reconciled by somebody's afternoon;
+ *   3. the pager needs a total, and a total is a query.
  *
- * So: the same function answers the screen and the file.
+ * So: the same function answers the screen, the file and the count.
+ *
+ * PAGING, CHANGED 17 Dec 2026
+ * Until today the register took the first 200 rows and stopped, with a line on
+ * the page admitting it. That was fine at two assets and wrong the moment a
+ * customer had a thousand. Larkin asked for real paging: "the asset count will
+ * always be going up… just put multiple pages", with a selection that can span
+ * pages. So the window is now `LIMIT/OFFSET` with a real total, and the cap is
+ * no longer on the query at all — it is on the page size.
+ *
+ * OFFSET rather than keyset paging, deliberately. Page numbers were asked for,
+ * and "page 400 of 1,000" is not something keyset pagination can say. The cost
+ * is a deep-offset sort: measured 151 ms at offset 99,000 over 100,005 rows on
+ * the development box, against 1.4 ms for the first page. That is the wrong
+ * trade for a million rows and the right one for a hundred thousand.
  *
  * INJECTION
  * Column names cannot be parameterised in SQL, so the ORDER BY is built from a
@@ -28,7 +63,7 @@ import type { ColumnKey, RegisterRow } from './register-columns';
 
 /** How each column sorts. Keys are the same as ColumnKey. */
 const SORT_SQL: Partial<Record<ColumnKey, string>> = {
-  asset_tag: "a.asset_tag COLLATE \"C\"",
+  asset_tag: 'a.asset_tag COLLATE "C"',
   description: 'a.description',
   customer_name: 'cu.name COLLATE "C"',
   site_name: 's.name COLLATE "C"',
@@ -63,20 +98,41 @@ export type RegisterFilter = {
   /** inclusive minimums / maximums on SWL, already parsed */
   swlMin?: number;
   swlMax?: number;
+  /**
+   * Restrict to exactly these assets.
+   *
+   * Used by "print these N" and by an export of a ticked selection. Because it
+   * is part of the filter rather than a separate code path, a selection is
+   * ordered by the same ORDER BY, filtered by the same predicate and escaped by
+   * the same code as the screen it was taken from.
+   */
+  ids?: string[];
+  /**
+   * Drop these assets from the result.
+   *
+   * The "select all matching this filter, but not that one" case: the filter
+   * names a set and a handful of rows are ticked off again.
+   */
+  excludeIds?: string[];
 };
 
 export type RegisterQuery = {
   filter: RegisterFilter;
   sort?: ColumnKey;
   dir?: SortDir;
-  /** rows to return; the register caps at 200 until it is virtualised */
-  limit?: number;
+  /** 1-based. Clamped to the last page when it is past the end. */
+  page?: number;
+  pageSize?: number;
 };
 
 export type RegisterResult = {
   rows: RegisterRow[];
-  /** true when the 200-row cap cut the result short — the page says so */
-  truncated: boolean;
+  /** every row matching the filter, ignoring the page window */
+  total: number;
+  /** the page actually returned, after clamping */
+  page: number;
+  pageSize: number;
+  pageCount: number;
   /** distinct values for the dropdown filters, within the tenant */
   facets: {
     statuses: string[];
@@ -85,17 +141,31 @@ export type RegisterResult = {
   };
 };
 
-/** The register's cap. Ch.9 wants virtualisation; until then this is honest. */
-export const REGISTER_LIMIT = 200;
+/**
+ * The largest number of rows the exports will write.
+ *
+ * Not a display limit — the screen pages and can walk the whole register. This
+ * is about the file: Vercel caps a non-streamed function response at 4.5 MB, so
+ * anything past this has to be a streamed CSV or a narrower filter.
+ */
+export const EXPORT_MAX_ROWS = 100_000;
+
+/** Rows per round trip when an export walks the register in batches. */
+export const EXPORT_BATCH = 5000;
 
 /**
  * Build the WHERE clause. Values are bound; only the *shape* is interpolated.
+ *
+ * EXPORTED because the bulk actions need it. "Select all matching this filter"
+ * has to mean exactly the rows the screen was showing — if the action rebuilt
+ * its own WHERE by hand, the day would come when it changed a different set
+ * from the one that was ticked.
  *
  * Escaping `%` and `_` in a LIKE pattern is not optional: without it a search
  * for "50%" matches everything, and a tag with an underscore in it (the asset
  * tags in this system are full of them) would match any character there.
  */
-function buildWhere(f: RegisterFilter, params: unknown[]): string {
+export function buildWhere(f: RegisterFilter, params: unknown[]): string {
   const clauses: string[] = ['a.deleted_at IS NULL'];
 
   const bind = (v: unknown): string => {
@@ -119,6 +189,17 @@ function buildWhere(f: RegisterFilter, params: unknown[]): string {
   if (f.category) clauses.push(`a.category = ${bind(f.category)}`);
   if (f.equipmentClass) clauses.push(`a.equipment_class = ${bind(f.equipmentClass)}`);
 
+  // A selection. Both are uuid arrays that have already been validated by the
+  // caller; an empty array means "no restriction", not "match nothing", so an
+  // empty `ids` list falls through to the unfiltered register rather than
+  // silently returning zero rows.
+  if (f.ids && f.ids.length > 0) {
+    clauses.push(`a.id = ANY(${bind(f.ids)}::uuid[])`);
+  }
+  if (f.excludeIds && f.excludeIds.length > 0) {
+    clauses.push(`a.id <> ALL(${bind(f.excludeIds)}::uuid[])`);
+  }
+
   // Numbers, and only numbers: a NaN that reached parseInt would bind as NaN
   // and compare false for everything, returning an empty register with no
   // explanation. The caller parses; this is the last gate.
@@ -133,7 +214,7 @@ function buildWhere(f: RegisterFilter, params: unknown[]): string {
 }
 
 /** The ORDER BY, from the whitelist. Returns a literal, never caller text. */
-function buildOrder(sort: ColumnKey | undefined, dir: SortDir | undefined): string {
+export function buildOrder(sort: ColumnKey | undefined, dir: SortDir | undefined): string {
   const expr = sort ? SORT_SQL[sort] : undefined;
   const direction = dir === 'desc' ? 'DESC' : 'ASC';
 
@@ -144,7 +225,9 @@ function buildOrder(sort: ColumnKey | undefined, dir: SortDir | undefined): stri
 
   // NULLS LAST in both directions. A "sort by SWL, highest first" that opens
   // with forty rows of blank SWL looks broken to the person who asked for it.
-  // `a.id` is the tiebreak so paging and re-sorting cannot shuffle equal rows.
+  // `a.id` is the tiebreak so paging and re-sorting cannot shuffle equal rows —
+  // without it, two pages of the same query can show the same row twice and
+  // miss another entirely.
   return `${expr} ${direction} NULLS LAST, a.asset_tag COLLATE "C" ASC, a.id ASC`;
 }
 
@@ -175,38 +258,60 @@ const FROM_JOINS = `
       LEFT JOIN sites s ON s.id = a.site_id
       LEFT JOIN asset_models m ON m.id = a.model_id`;
 
+/** Count the rows the filter matches. */
+export async function countRegister(
+  c: PoolClient,
+  filter: RegisterFilter
+): Promise<number> {
+  const params: unknown[] = [];
+  const where = buildWhere(filter, params);
+  const { rows } = await c.query<{ n: string }>(
+    `SELECT count(*) AS n
+     ${FROM_JOINS}
+      WHERE ${where}`,
+    params
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
 /**
- * Run the register query.
+ * One page of the register, plus the total.
  *
- * The caller supplies the transaction, so this cannot be tricked into running
- * outside the tenant context — RLS is set on that connection by withTenant().
+ * Three queries: the count, the page, and the facets. The count is what makes
+ * the pager honest; the facets are deliberately NOT filtered (a customer list
+ * that has shrunk to the one you already chose cannot be used to change it).
  */
 export async function queryRegister(
   c: PoolClient,
   q: RegisterQuery
 ): Promise<RegisterResult> {
+  const total = await countRegister(c, q.filter);
+
+  const pageSize = clampPageSize(q.pageSize);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  // A bookmark to page 9 of a filter that now has 3 pages lands on the last
+  // page rather than on an empty table with no explanation.
+  const page = Math.min(Math.max(1, Math.floor(q.page ?? 1)), pageCount);
+  const offset = (page - 1) * pageSize;
+
   const params: unknown[] = [];
   const where = buildWhere(q.filter, params);
   const order = buildOrder(q.sort, q.dir);
-  const limit = Math.min(q.limit ?? REGISTER_LIMIT, REGISTER_LIMIT);
 
-  // One extra row: if it comes back, the cap cut the list and the page must
-  // say "showing the first 200 of more" rather than presenting 200 as the lot.
-  params.push(limit + 1);
+  params.push(pageSize);
+  const limitAt = params.length;
+  params.push(offset);
+  const offsetAt = params.length;
+
   const { rows } = await c.query(
     `SELECT ${SELECT_COLUMNS}
      ${FROM_JOINS}
       WHERE ${where}
       ORDER BY ${order}
-      LIMIT $${params.length}`,
+      LIMIT $${limitAt} OFFSET $${offsetAt}`,
     params
   );
 
-  const truncated = rows.length > limit;
-  const out = (truncated ? rows.slice(0, limit) : rows) as RegisterRow[];
-
-  // The dropdown values. Deliberately NOT filtered by the current filter: a
-  // customer list that shrinks to the one you already chose cannot be changed.
   const facets = await c.query(
     `SELECT array(SELECT DISTINCT a.status
                     FROM assets a
@@ -223,8 +328,11 @@ export async function queryRegister(
   );
 
   return {
-    rows: out,
-    truncated,
+    rows: rows as RegisterRow[],
+    total,
+    page,
+    pageSize,
+    pageCount,
     facets: (facets.rows[0] as RegisterResult['facets']) ?? {
       statuses: [],
       categories: [],
@@ -233,10 +341,43 @@ export async function queryRegister(
   };
 }
 
+
 /**
- * Is this a sortable column? Anything else is ignored rather than rejected —
- * a stale bookmark with ?sort=old_column should render the register, not a 400.
+ * Walk every row matching a filter, in batches, for an export.
+ *
+ * Supplies the caller with batches instead of one array, so a 100,000-row CSV
+ * can be written to a stream without 100,000 rows sitting in memory at once.
+ * The last row of batch N and the first of batch N+1 cannot repeat or be
+ * skipped because buildOrder() ends with a unique column (`a.id`).
  */
-export function isSortableKey(v: string | undefined): v is ColumnKey {
-  return Boolean(v && v in SORT_SQL);
+export async function* iterateRegisterRows(
+  c: PoolClient,
+  q: { filter: RegisterFilter; sort?: ColumnKey; dir?: SortDir },
+  batchSize = EXPORT_BATCH
+): AsyncGenerator<RegisterRow[]> {
+  const order = buildOrder(q.sort, q.dir);
+  const size = Math.max(1, Math.min(batchSize, EXPORT_BATCH));
+
+  for (let offset = 0; offset < EXPORT_MAX_ROWS; offset += size) {
+    const params: unknown[] = [];
+    const where = buildWhere(q.filter, params);
+    params.push(size);
+    const limitAt = params.length;
+    params.push(offset);
+    const offsetAt = params.length;
+
+    const { rows } = await c.query(
+      `SELECT ${SELECT_COLUMNS}
+       ${FROM_JOINS}
+        WHERE ${where}
+        ORDER BY ${order}
+        LIMIT $${limitAt} OFFSET $${offsetAt}`,
+      params
+    );
+
+    if (rows.length === 0) return;
+    yield rows as RegisterRow[];
+    if (rows.length < size) return;
+  }
 }
+

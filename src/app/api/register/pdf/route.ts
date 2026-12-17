@@ -1,19 +1,26 @@
 import { NextResponse } from 'next/server';
 import { getSession, isStaff, tenantOf } from '@/lib/auth';
-import { withTenant } from '@/lib/db';
+import { openTenantStream } from '@/lib/db';
 import { getBrand } from '@/lib/brand';
-import { COLUMN_BY_KEY, DEFAULT_COLUMNS, type ColumnKey } from '@/lib/register-columns';
 import {
-  isSortableKey,
-  queryRegister,
-  REGISTER_LIMIT,
-  type RegisterFilter,
-  type SortDir,
-} from '@/lib/register-query';
+  DEFAULT_COLUMNS,
+  exportableColumns,
+  REGISTER_COLUMNS,
+} from '@/lib/register-columns';
+import { iterateRegisterRows, type RegisterFilter } from '@/lib/register-query';
+import {
+  columnsFrom,
+  excludeIdsFrom,
+  filterFrom,
+  idsFrom,
+  sortFrom,
+  toRecord,
+} from '@/lib/register-params';
 import { renderRegisterPdf } from '@/lib/register-pdf';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 /**
  * GET /api/register/pdf?ids=a,b,c&cols=...&sort=...&dir=...&q=...
@@ -28,16 +35,18 @@ export const dynamic = 'force-dynamic';
  *                    boxes and drawn a line round something, and what comes out
  *                    of the printer must be that line, not the whole register.
  *   `ids` absent   — the whole current view: the filter, the sort, the
- *                    columns. The same rows the screen is showing, capped the
- *                    same way, so a print of "everything overdue at Harcourt"
- *                    can be produced from the register page without ticking
- *                    two hundred boxes.
+ *                    columns — every page of it, not just the page on screen.
+ *                    A print of "everything overdue at Harcourt" should be all
+ *                    of it, because a printed list that silently stopped at the
+ *                    first hundred is a list somebody will sign.
  *
- * ORDER PRESERVED. When ids are given, the order of those ids is the order of
- * the rows: the query sorts by the screen's sort, and the caller has already
- * applied that sort to what they see. Passing ids in screen order and letting
- * the database re-sort them would be the same set in a different order, which
- * is exactly the kind of thing that makes somebody distrust a printout.
+ * ORDER PRESERVED. The query sorts by the screen's sort, so the ids that were
+ * ticked across pages arrive in the order the screen would have shown them.
+ *
+ * A CAP, AND A VISIBLE ONE. A PDF is built in memory and pdf-lib holds every
+ * page at once, so there is a hard ceiling on rows. If the selection is over it,
+ * the response is a 413 with a sentence naming the limit — not a 500, and not a
+ * quietly truncated document.
  */
 export async function GET(req: Request): Promise<Response> {
   const user = await getSession();
@@ -48,46 +57,57 @@ export async function GET(req: Request): Promise<Response> {
     return NextResponse.json({ error: 'not_found' }, { status: 404 });
   }
 
-  const url = new URL(req.url);
-  const p = url.searchParams;
+  const p = toRecord(new URL(req.url).searchParams);
 
-  const requestedCols = (p.get('cols') ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter((k): k is ColumnKey => k in COLUMN_BY_KEY);
-  const columns = (requestedCols.length > 0 ? requestedCols : DEFAULT_COLUMNS).map(
-    (k) => COLUMN_BY_KEY[k]
-  );
+  const columns = exportableColumns(
+    columnsFrom(p, REGISTER_COLUMNS.map((c) => c.key), DEFAULT_COLUMNS)
+  ).map((c) => ({ ...c, value: c.value }));
 
-  const ids = (p.get('ids') ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s))
-    .slice(0, REGISTER_LIMIT);
+  const baseFilter = filterFrom(p);
+  const ids = idsFrom(p);
+  const excludeIds = excludeIdsFrom(p);
+  // Three shapes:
+  //   ids given            → exactly those assets (the ticked selection)
+  //   ids absent, excludes → the whole view minus what was ticked back off
+  //   neither              → the whole view
+  const filter: RegisterFilter =
+    ids.length > 0
+      ? { ...baseFilter, ids }
+      : excludeIds.length > 0
+        ? { ...baseFilter, excludeIds }
+        : baseFilter;
 
-  const filter: RegisterFilter = {
-    q: p.get('q') ?? undefined,
-    customerId: p.get('customerId') ?? undefined,
-    siteId: p.get('siteId') ?? undefined,
-    status: p.get('status') ?? undefined,
-    category: p.get('category') ?? undefined,
-    equipmentClass: p.get('equipmentClass') ?? undefined,
-    swlMin: numberOrUndefined(p.get('swlMin')),
-    swlMax: numberOrUndefined(p.get('swlMax')),
-  };
+  const { sort, dir } = sortFrom(p);
 
-  const sortParam = p.get('sort') ?? undefined;
-  const sort = isSortableKey(sortParam) ? sortParam : undefined;
-  const dir: SortDir = p.get('dir') === 'desc' ? 'desc' : 'asc';
+  // Pull the rows inside the tenant transaction, stopping just past the cap.
+  const { rows, over } = await (async () => {
+    const { stream, release } = await openTenantStream(tenantOf(user), (c) =>
+      iterateRegisterRows(c, { filter, sort, dir }, PDF_BATCH)
+    );
+    try {
+      const out = [];
+      for await (const batch of stream) {
+        out.push(...batch);
+        if (out.length > PDF_MAX_ROWS) return { rows: out, over: true };
+      }
+      return { rows: out, over: false };
+    } finally {
+      await release();
+    }
+  })();
 
-  const { rows, truncated } = await withTenant(tenantOf(user), (c) =>
-    queryRegister(c, { filter, sort, dir })
-  );
-
-  // `ids` selects the rows but keeps the query's order. Not the order they
-  // were listed in the URL: that is the set, and the sort is the order.
-  const selected =
-    ids.length > 0 ? rows.filter((r) => ids.includes(r.id)) : rows;
+  if (over) {
+    return NextResponse.json(
+      {
+        error: 'too_many_rows',
+        limit: PDF_MAX_ROWS,
+        message:
+          `That is more than ${PDF_MAX_ROWS.toLocaleString('en-GB')} rows for one printed sheet. ` +
+          'Narrow the filter, or use CSV for the whole register and print from that.',
+      },
+      { status: 413, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
 
   const brand = await getBrand(user);
 
@@ -95,18 +115,19 @@ export async function GET(req: Request): Promise<Response> {
   // A loose page that does not say "overdue, Harcourt Logistics" is a page that
   // gets filed in the wrong place.
   const parts: string[] = [];
-  if (ids.length > 0) parts.push(`${selected.length} selected`);
-  if (filter.status) parts.push(`status: ${filter.status.replace(/_/g, ' ')}`);
-  if (filter.q) parts.push(`matching "${filter.q.slice(0, 40)}"`);
-  if (filter.category) parts.push(`category: ${filter.category}`);
-  if (filter.equipmentClass) parts.push(`class: ${filter.equipmentClass}`);
-  if (filter.swlMin !== undefined) parts.push(`SWL ≥ ${filter.swlMin} kg`);
-  if (filter.swlMax !== undefined) parts.push(`SWL ≤ ${filter.swlMax} kg`);
-  if (truncated) parts.push(`first ${REGISTER_LIMIT} rows`);
+  if (ids.length > 0) parts.push(`${rows.length} selected`);
+  else if (excludeIds.length > 0)
+    parts.push(`all matching, ${excludeIds.length} excluded`);
+  if (baseFilter.status) parts.push(`status: ${baseFilter.status.replace(/_/g, ' ')}`);
+  if (baseFilter.q) parts.push(`matching "${baseFilter.q.slice(0, 40)}"`);
+  if (baseFilter.category) parts.push(`category: ${baseFilter.category}`);
+  if (baseFilter.equipmentClass) parts.push(`class: ${baseFilter.equipmentClass}`);
+  if (baseFilter.swlMin !== undefined) parts.push(`SWL ≥ ${baseFilter.swlMin} kg`);
+  if (baseFilter.swlMax !== undefined) parts.push(`SWL ≤ ${baseFilter.swlMax} kg`);
 
   const bytes = await renderRegisterPdf({
     columns,
-    rows: selected,
+    rows,
     organisationName: brand.organisationName ?? 'LOLER Portal',
     filterSummary: parts.length > 0 ? parts.join(' · ') : null,
     title: 'Asset register',
@@ -119,9 +140,6 @@ export async function GET(req: Request): Promise<Response> {
     status: 200,
     headers: {
       'Content-Type': 'application/pdf',
-      // inline so the browser opens the print dialog on the sheet rather than
-      // dropping a file in the downloads folder and leaving the person to find
-      // it. Ctrl+P from the viewer prints it.
       'Content-Disposition': `inline; filename="${filename}"`,
       'Content-Length': String(bytes.length),
       'Cache-Control': 'no-store',
@@ -130,8 +148,10 @@ export async function GET(req: Request): Promise<Response> {
   });
 }
 
-function numberOrUndefined(v: string | null): number | undefined {
-  if (v === null || v.trim() === '') return undefined;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : undefined;
-}
+/**
+ * A printed sheet is a document to read, not a data dump. 5,000 rows is about
+ * 110 A4 landscape pages — already more than anybody prints — and the ceiling
+ * exists because pdf-lib holds every page in memory.
+ */
+const PDF_MAX_ROWS = 5000;
+const PDF_BATCH = 1000;

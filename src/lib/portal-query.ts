@@ -1,6 +1,10 @@
 import 'server-only';
 import type { PoolClient } from 'pg';
-import { queryRegister, REGISTER_LIMIT, type RegisterResult, type SortDir } from './register-query';
+import {
+  queryRegister,
+  type RegisterResult,
+  type SortDir,
+} from './register-query';
 import type { ColumnKey } from './register-columns';
 import { portalColumnFilterAllowed, PORTAL_ALL } from './portal-columns';
 
@@ -24,10 +28,11 @@ import { portalColumnFilterAllowed, PORTAL_ALL } from './portal-columns';
  *                 by a column the customer cannot see would look like the rows
  *                 had arrived in a random order.
  *   swl / category / equipmentClass — internal vocabulary, not offered.
+ *   ids         — a customer does not tick boxes, so there is no selection
+ *                 parameter to accept. Refusing it is one less way in.
  *
- * The cap is the same 200, and the page says so in the same words. A customer
- * with more equipment than that is a customer we should be virtualising for,
- * not one to lie to.
+ * Paging arrived with the office's, 17 Dec 2026: a customer with two thousand
+ * pieces of kit should get pages, not a truncated list.
  */
 
 export type PortalFilter = {
@@ -40,14 +45,15 @@ export type PortalQuery = {
   filter: PortalFilter;
   sort?: ColumnKey;
   dir?: SortDir;
+  page?: number;
+  pageSize?: number;
 };
 
 export async function queryPortalAssets(
   c: PoolClient,
   q: PortalQuery
 ): Promise<RegisterResult> {
-  const sort =
-    q.sort && portalColumnFilterAllowed(q.sort) ? q.sort : undefined;
+  const sort = q.sort && portalColumnFilterAllowed(q.sort) ? q.sort : undefined;
 
   const result = await queryRegister(c, {
     // Customer id, category and SWL are deliberately not passed through.
@@ -58,7 +64,8 @@ export async function queryPortalAssets(
     },
     sort,
     dir: q.dir,
-    limit: REGISTER_LIMIT,
+    page: q.page,
+    pageSize: q.pageSize,
   });
 
   // The portal offers no category or class filter, so their facets are not

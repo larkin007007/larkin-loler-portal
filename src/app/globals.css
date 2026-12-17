@@ -579,3 +579,82 @@ th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--text); }
   .bulk-bar { position: static; }
   .bulk-bar .btn, .bulk-bar .reg-input { width: 100%; }
 }
+
+/* ==========================================================================
+   PAGING — added 17 Dec 2026.
+
+   The register stopped capping at 200 rows and started paging. The pager sits
+   under the table because that is where the eye lands after reading the last
+   row, and it carries the range ("101–200 of 12,480") as well as the buttons:
+   a page number on its own does not tell you whether you are looking at the
+   lot.
+   ========================================================================== */
+
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+  padding: 0 2px;
+}
+.pager-count {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.pager-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+.pager-size .reg-input { height: 32px; padding: 0 6px; }
+.pager-num {
+  min-width: 34px;
+  padding: 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+/* The current page is the one thing on this row that is not a control. It is
+   marked with the accent, and aria-current says the same to a reader. */
+.pager-cur {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.pager-cur:hover { background: var(--accent); color: #fff; }
+.pager-gap {
+  color: var(--text-muted);
+  padding: 0 2px;
+  user-select: none;
+}
+.pager button[disabled] { opacity: 0.45; cursor: default; }
+
+/* ---- the "select all matching" prompt ---- */
+.sel-all {
+  margin: var(--sp-3) 0 0;
+  padding: 8px 2px 0;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+/* A button that reads as a link: it is an inline action inside a sentence, and
+   a bordered button in the middle of a line of text is a visual shout. */
+.linkish {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.linkish:hover { text-decoration: none; }
+
+@media (max-width: 900px) {
+  /* On a phone the pager wraps into two rows: the range, then the buttons. */
+  .pager { gap: 6px; }
+  .pager-count { width: 100%; }
+  .pager-size { width: 100%; }
+}

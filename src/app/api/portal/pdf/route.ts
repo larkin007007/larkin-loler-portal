@@ -1,16 +1,18 @@
 import { NextResponse } from 'next/server';
 import { getSession, isStaff, tenantOf } from '@/lib/auth';
-import { withTenant } from '@/lib/db';
+import { openTenantStream } from '@/lib/db';
 import { getBrand } from '@/lib/brand';
 import type { ColumnKey } from '@/lib/register-columns';
-import { portalColumnFilterAllowed, PORTAL_ALL } from '@/lib/portal-columns';
-import { queryPortalAssets, portalColumnsFrom } from '@/lib/portal-query';
+import { portalColumnFilterAllowed } from '@/lib/portal-columns';
+import { portalColumnsFrom } from '@/lib/portal-query';
 import { COLUMN_BY_KEY } from '@/lib/register-columns';
 import type { SortDir } from '@/lib/register-query';
+import { iterateRegisterRows, type RegisterFilter } from '@/lib/register-query';
 import { renderRegisterPdf } from '@/lib/register-pdf';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 /**
  * GET /api/portal/pdf?cols=...&sort=...&q=...
@@ -49,24 +51,49 @@ export async function GET(req: Request): Promise<Response> {
       : undefined;
   const dir: SortDir = p.get('dir') === 'desc' ? 'desc' : 'asc';
 
-  const { rows, truncated } = await withTenant(tenantOf(user), (c) =>
-    queryPortalAssets(c, {
-      filter: {
-        q: p.get('q') ?? undefined,
-        siteId: p.get('siteId') ?? undefined,
-        status: p.get('status') ?? undefined,
+  const { rows, over } = await (async () => {
+    // Customer id, category and SWL are deliberately not passed through — the
+    // same narrowing queryPortalAssets() applies. `ids` is not accepted either:
+    // a customer does not tick boxes, so there is no selection to honour.
+    const filter: RegisterFilter = {
+      q: p.get('q') ?? undefined,
+      siteId: p.get('siteId') ?? undefined,
+      status: p.get('status') ?? undefined,
+    };
+
+    const { stream, release } = await openTenantStream(tenantOf(user), (c) =>
+      iterateRegisterRows(c, { filter, sort, dir }, 1000)
+    );
+    try {
+      const out = [];
+      for await (const batch of stream) {
+        out.push(...batch);
+        if (out.length > PORTAL_PDF_MAX_ROWS) return { rows: out, over: true };
+      }
+      return { rows: out, over: false };
+    } finally {
+      await release();
+    }
+  })();
+
+  if (over) {
+    return NextResponse.json(
+      {
+        error: 'too_many_rows',
+        limit: PORTAL_PDF_MAX_ROWS,
+        message:
+          `That is more than ${PORTAL_PDF_MAX_ROWS.toLocaleString('en-GB')} items for one printed list. ` +
+          'Narrow the search, or download the CSV instead.',
       },
-      sort,
-      dir,
-    })
-  );
+      { status: 413, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
 
   const brand = await getBrand(user);
 
   const parts: string[] = [];
   if (p.get('status')) parts.push(`status: ${String(p.get('status')).replace(/_/g, ' ')}`);
   if (p.get('q')) parts.push(`matching "${String(p.get('q')).slice(0, 40)}"`);
-  if (truncated) parts.push('first 200 rows');
 
   const bytes = await renderRegisterPdf({
     columns,
@@ -89,3 +116,6 @@ export async function GET(req: Request): Promise<Response> {
     },
   });
 }
+
+/** The printed-list ceiling for a customer, same reason as the register's. */
+const PORTAL_PDF_MAX_ROWS = 5000;

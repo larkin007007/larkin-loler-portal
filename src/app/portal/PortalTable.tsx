@@ -16,6 +16,7 @@ import {
   PORTAL_STORAGE_KEY,
   PORTAL_OPTIONAL,
 } from '@/lib/portal-columns';
+import { PAGE_SIZES } from '@/lib/register-page';
 
 /**
  * The customer's equipment list.
@@ -41,13 +42,23 @@ import {
 
 type Props = {
   rows: RegisterRow[];
-  truncated: boolean;
+  total: number;
+  page: number;
+  pageCount: number;
+  pageSize: number;
   statuses: string[];
   sites: { id: string; name: string }[];
-  limit: number;
 };
 
-export function PortalTable({ rows, truncated, statuses, sites, limit }: Props) {
+export function PortalTable({
+  rows,
+  total,
+  page,
+  pageCount,
+  pageSize,
+  statuses,
+  sites,
+}: Props) {
   const router = useRouter();
   const params = useSearchParams();
 
@@ -92,6 +103,9 @@ export function PortalTable({ rows, truncated, statuses, sites, limit }: Props) 
       const next = new URLSearchParams(params.toString());
       if (value === null || value === '') next.delete(name);
       else next.set(name, value);
+      // A filter change goes back to page 1: sitting on page 4 of a search that
+      // now has one page shows an empty list and reads like a fault.
+      if (name !== 'page') next.delete('page');
       router.replace(`/portal${next.toString() ? `?${next}` : ''}`, {
         scroll: false,
       });
@@ -99,15 +113,25 @@ export function PortalTable({ rows, truncated, statuses, sites, limit }: Props) 
     [params, router]
   );
 
+  function goToPage(n: number) {
+    const next = new URLSearchParams(params.toString());
+    if (n <= 1) next.delete('page');
+    else next.set('page', String(n));
+    router.replace(`/portal${next.toString() ? `?${next}` : ''}`, { scroll: false });
+  }
+
   function toggleSort(key: ColumnKey) {
+    const next = new URLSearchParams(params.toString());
     if (sort !== key) {
-      const next = new URLSearchParams(params.toString());
       next.set('sort', key);
       next.delete('dir');
-      router.replace(`/portal?${next}`, { scroll: false });
-      return;
+    } else if (dir === 'asc') {
+      next.set('dir', 'desc');
+    } else {
+      next.delete('dir');
     }
-    setParam('dir', dir === 'asc' ? 'desc' : 'asc');
+    next.delete('page');
+    router.replace(`/portal?${next}`, { scroll: false });
   }
 
   const hasFilter = ['q', 'siteId', 'status'].some((k) => params.get(k));
@@ -254,12 +278,6 @@ export function PortalTable({ rows, truncated, statuses, sites, limit }: Props) 
         </div>
       ) : null}
 
-      {truncated ? (
-        <p className="muted" style={{ marginTop: 0, marginBottom: 10, fontSize: 12 }}>
-          Showing the first {limit} items. Narrow the search to see the rest.
-        </p>
-      ) : null}
-
       <div className="card" style={{ overflow: 'hidden' }}>
         <div className="table-scroll">
           <table className="data">
@@ -315,7 +333,97 @@ export function PortalTable({ rows, truncated, statuses, sites, limit }: Props) 
           </table>
         </div>
       </div>
+
+      <PortalPager
+        page={page}
+        pageCount={pageCount}
+        pageSize={pageSize}
+        total={total}
+        rowsOnPage={rows.length}
+        onGo={goToPage}
+        onPageSize={(n) => setParam('pageSize', String(n))}
+      />
     </>
+  );
+}
+
+/**
+ * The pager, same shape as the register's — but the numbers are deliberately
+ * restrained. Ch.2 says assume a phone: a strip of nine numbered buttons does
+ * not survive a 380px screen, so the page numbers are the current page and its
+ * neighbours only.
+ */
+function PortalPager({
+  page,
+  pageCount,
+  pageSize,
+  total,
+  rowsOnPage,
+  onGo,
+  onPageSize,
+}: {
+  page: number;
+  pageCount: number;
+  pageSize: number;
+  total: number;
+  rowsOnPage: number;
+  onGo: (n: number) => void;
+  onPageSize: (n: number) => void;
+}) {
+  if (total === 0) return null;
+
+  const first = (page - 1) * pageSize + 1;
+  const last = first + rowsOnPage - 1;
+
+  return (
+    <div className="pager" role="navigation" aria-label="Pages">
+      <span className="pager-count">
+        {first.toLocaleString('en-GB')}–{last.toLocaleString('en-GB')} of{' '}
+        {total.toLocaleString('en-GB')}
+      </span>
+
+      <span style={{ flex: '1 1 auto' }} />
+
+      {pageCount > 1 ? (
+        <>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => onGo(page - 1)}
+            disabled={page <= 1}
+          >
+            ‹ Prev
+          </button>
+          <span className="pager-count" aria-live="polite">
+            Page {page.toLocaleString('en-GB')} of {pageCount.toLocaleString('en-GB')}
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => onGo(page + 1)}
+            disabled={page >= pageCount}
+          >
+            Next ›
+          </button>
+        </>
+      ) : null}
+
+      <label className="pager-size">
+        Rows
+        <select
+          className="reg-input reg-input-num"
+          value={pageSize}
+          onChange={(e) => onPageSize(Number(e.target.value))}
+          aria-label="Rows per page"
+        >
+          {PAGE_SIZES.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
   );
 }
 

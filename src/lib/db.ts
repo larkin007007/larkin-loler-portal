@@ -159,6 +159,56 @@ export async function withTenant<T>(
 }
 
 /**
+ * Run an async generator inside the tenant transaction.
+ *
+ * withTenant() cannot be used for a streamed response: it awaits its callback
+ * and COMMITs before returning, so a generator handed back from it would be
+ * consumed after the transaction had closed and the SET LOCAL context had gone
+ * with it. Every batch after the first would run under no tenant at all.
+ *
+ * So the transaction is held open by the caller, which drives the generator and
+ * then calls release(). The consumer MUST call release() in a finally — including
+ * when the client disconnects mid-stream, or the connection leaks back to the
+ * pool still inside an open transaction.
+ */
+export async function openTenantStream<T>(
+  ctx: TenantContext,
+  produce: (client: PoolClient) => AsyncGenerator<T>
+): Promise<{ stream: AsyncGenerator<T>; release: () => Promise<void> }> {
+  const client = await getPool().connect();
+  const release = async (): Promise<void> => {
+    // ROLLBACK, not COMMIT: nothing here writes anything, and a rollback is the
+    // safe outcome if the consumer vanished halfway through.
+    await client.query('ROLLBACK').catch(() => {});
+    client.release();
+  };
+
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL ROLE loler_app');
+    await client.query('SELECT set_config($1, $2, true)', [
+      'app.organisation_id',
+      ctx.organisationId,
+    ]);
+    await client.query('SELECT set_config($1, $2, true)', [
+      'app.user_id',
+      ctx.userId,
+    ]);
+    await client.query('SELECT set_config($1, $2, true)', ['app.role', ctx.role]);
+    await client.query('SELECT set_config($1, $2, true)', [
+      'app.customer_id',
+      ctx.customerId ?? '',
+    ]);
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    client.release();
+    throw err;
+  }
+
+  return { stream: produce(client), release };
+}
+
+/**
  * Pre-authentication queries only: login lookup, session resolution.
  *
  * Runs as `loler_auth`, a role that can read `users` and `web_sessions` by

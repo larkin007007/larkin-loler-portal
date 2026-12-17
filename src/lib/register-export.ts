@@ -37,7 +37,7 @@ import type { RegisterRow } from './register-columns';
  *      non-ASCII in a description as UTF-8 rather than as the system codepage.
  *      Without it, "£" arrives as "Â£" and looks like a data fault.
  */
-function csvCell(v: string | number | null): string {
+export function csvCell(v: string | number | null): string {
   if (v === null || v === undefined) return '';
   let s = typeof v === 'number' ? String(v) : v;
 
@@ -62,6 +62,53 @@ export function toCsv(columns: ColumnDef[], rows: RegisterRow[]): string {
 
   // CRLF: RFC 4180, and what Excel on Windows expects.
   return '\uFEFF' + lines.join('\r\n') + '\r\n';
+}
+
+/** One row as a CSV line. Exported so the streamed writer uses the same rule. */
+export function csvLine(columns: ColumnDef[], r: RegisterRow): string {
+  return columns.map((c) => csvCell(c.value(r))).join(',') + '\r\n';
+}
+
+/** The heading row, with the UTF-8 BOM Excel needs to read £ and — correctly. */
+export function csvHeaderLine(columns: ColumnDef[]): string {
+  return '\uFEFF' + columns.map((c) => csvCell(c.header)).join(',') + '\r\n';
+}
+
+/**
+ * CSV as a stream.
+ *
+ * WHY THIS EXISTS
+ * Vercel caps a non-streamed function response at 4.5 MB. Measured on the
+ * development box: 100,000 assets is 12.3 MB of CSV. Buffering it would not
+ * "fail slowly", it would fail with a 500 and a confusing message — and the
+ * moment it failed would be the moment somebody needed the file.
+ *
+ * So the CSV is written a batch at a time into a ReadableStream. There is no
+ * row cap tied to the response size any more; the guard that remains is a
+ * sanity limit (EXPORT_MAX_ROWS), not a byte limit.
+ */
+export function csvStream(
+  columns: ColumnDef[],
+  batches: AsyncIterable<RegisterRow[]>
+): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        // BOM first, so Excel reads a £ or a — correctly. See csvCell().
+        controller.enqueue(encoder.encode(csvHeaderLine(columns)));
+
+        for await (const rows of batches) {
+          let chunk = '';
+          for (const r of rows) chunk += csvLine(columns, r);
+          controller.enqueue(encoder.encode(chunk));
+        }
+        controller.close();
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+  });
 }
 
 /* ----------------------------------------------------------------- XLSX -- */
