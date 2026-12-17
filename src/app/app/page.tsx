@@ -1,44 +1,103 @@
+import { Suspense } from 'react';
 import Link from 'next/link';
 import { Shell } from '@/components/Shell';
 import { requireStaff, tenantOf, isAdmin } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 import { staffNav } from '@/lib/nav';
-import { statusLabel } from '@/lib/status';
+import {
+  isSortableKey,
+  queryRegister,
+  REGISTER_LIMIT,
+  type RegisterFilter,
+  type SortDir,
+} from '@/lib/register-query';
+import { RegisterTable } from './RegisterTable';
 
-type AssetRow = {
-  id: string;
-  asset_tag: string;
-  serial_number: string | null;
-  description: string;
-  status: string;
-  has_photo: boolean;
-  next_due_at: string | null;
-  customer_name: string;
-  site_name: string | null;
+/**
+ * The asset register.
+ *
+ * Spec Ch.9, the first line of the administrator's screens: "20,000 rows,
+ * virtualised. Search, saved filters, column config, bulk select, keyboard
+ * navigation, CSV export. The workhorse."
+ *
+ * This page is now a thin shell around the query: it reads the URL, runs one
+ * SQL query, and hands the rows to the table. Everything interactive is in
+ * RegisterTable, because everything interactive is a client concern — but the
+ * SORT and the FILTER are not, and they happen in the database (see
+ * lib/register-query.ts for why).
+ *
+ * THE URL IS THE STATE
+ * `?q=`, `?status=`, `?customerId=`, `?sort=`, `?dir=` — all read here, all
+ * passed to the same query the CSV, Excel and PDF endpoints use. A filtered
+ * register is therefore a link somebody can send, and the file somebody
+ * downloads is provably the same rows as the screen it came from.
+ *
+ * STILL NOT DONE, AND SAID SO ON THE PAGE
+ * The 200-row cap and no virtualisation. Ch.9 wants 20,000 rows in a
+ * virtualised table; that is a larger piece of work (measured row heights, a
+ * windowed renderer, keyset pagination) and pretending otherwise by quietly
+ * showing the first 200 would be worse than saying so.
+ */
+
+type SearchParams = {
+  q?: string;
+  customerId?: string;
+  siteId?: string;
+  status?: string;
+  category?: string;
+  equipmentClass?: string;
+  swlMin?: string;
+  swlMax?: string;
+  sort?: string;
+  dir?: string;
 };
 
-export default async function AppHome() {
+function num(v: string | undefined): number | undefined {
+  if (!v) return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+export default async function AppHome({
+  searchParams,
+}: {
+  searchParams: Promise<SearchParams>;
+}) {
   const user = await requireStaff();
   const admin = isAdmin(user.role);
+  const sp = await searchParams;
 
-  const assets = await withTenant(tenantOf(user), async (c) => {
-    const { rows } = await c.query(
-      `SELECT a.id, a.asset_tag, a.serial_number, a.description, a.status,
-              to_char(a.next_due_at,'DD Mon YYYY') AS next_due_at,
-              cu.name AS customer_name, s.name AS site_name,
-              EXISTS (SELECT 1 FROM documents d
-                       WHERE d.owner_asset_id = a.id
-                         AND d.document_type = 'photo'
-                         AND d.deleted_at IS NULL) AS has_photo
-         FROM assets a
-         JOIN customers cu ON cu.id = a.customer_id
-         LEFT JOIN sites s ON s.id = a.site_id
-        WHERE a.deleted_at IS NULL
-        ORDER BY a.next_due_at NULLS LAST
-        LIMIT 200`
+  const filter: RegisterFilter = {
+    q: sp.q?.trim() || undefined,
+    customerId: sp.customerId || undefined,
+    siteId: sp.siteId || undefined,
+    status: sp.status || undefined,
+    category: sp.category || undefined,
+    equipmentClass: sp.equipmentClass || undefined,
+    swlMin: num(sp.swlMin),
+    swlMax: num(sp.swlMax),
+  };
+
+  const sort = isSortableKey(sp.sort) ? sp.sort : undefined;
+  const dir: SortDir = sp.dir === 'desc' ? 'desc' : 'asc';
+
+  const { result, customers, sites } = await withTenant(tenantOf(user), async (c) => {
+    const r = await queryRegister(c, { filter, sort, dir });
+
+    // The bulk-action dropdowns need every customer and site in the tenant.
+    // They are NOT filtered by the current view: a dropdown that only offers
+    // the customer already chosen cannot be used to change it.
+    const cu = await c.query<{ id: string; name: string }>(
+      `SELECT id, name FROM customers ORDER BY name COLLATE "C"`
     );
-    return rows as AssetRow[];
+    const si = await c.query<{ id: string; name: string; customer_id: string }>(
+      `SELECT id, name, customer_id FROM sites ORDER BY name COLLATE "C"`
+    );
+
+    return { result: r, customers: cu.rows, sites: si.rows };
   });
+
+  const filtered = Object.values(filter).some((v) => v !== undefined);
 
   return (
     <Shell nav={staffNav(user)} title="Asset register" scope={admin ? 'admin' : 'examiner'}>
@@ -46,9 +105,11 @@ export default async function AppHome() {
         Asset register
       </h1>
       <p className="muted" style={{ marginTop: 0, marginBottom: 12 }}>
-        {assets.length} assets in this organisation, ordered by next due date.
-        This list is capped at 200 rows and is not yet searchable or virtualised
-        — it will not carry a 20,000-row register.
+        {filtered
+          ? `${result.rows.length} asset${result.rows.length === 1 ? '' : 's'} match the filter.`
+          : `${result.rows.length} asset${result.rows.length === 1 ? '' : 's'} in this organisation.`}{' '}
+        Click a column heading to sort. Tick the boxes to work on several at
+        once.
       </p>
 
       {/* Every staff role may add an asset. Migration 014 widened the INSERT
@@ -56,93 +117,33 @@ export default async function AppHome() {
           equipment that is not on the register is the person best placed to
           record it. The page still calls requireStaff(), and the database
           still refuses anyone else. */}
-      <p style={{ margin: '0 0 20px' }}>
+      <p style={{ margin: '0 0 16px' }}>
         <Link href="/app/assets/new" className="btn btn-primary">
           Add asset
         </Link>
       </p>
 
-      {assets.length === 0 ? (
-        <div className="card" style={{ padding: 40, textAlign: 'center' }}>
-          <p style={{ margin: 0, fontWeight: 600 }}>
-            No assets recorded yet.
-          </p>
-          <p className="muted" style={{ marginTop: 8 }}>
-            This organisation has no customers or equipment. Add a customer to
-            get started.
-          </p>
-        </div>
-      ) : (
-        <div className="card" style={{ overflow: 'hidden' }}>
-          <table className="data">
-            <thead>
-              <tr>
-                <th style={{ width: 56 }} />
-                <th>Tag</th>
-                <th>Description</th>
-                <th>Customer</th>
-                <th>Site</th>
-                <th>Status</th>
-                <th>Next due</th>
-              </tr>
-            </thead>
-            <tbody>
-              {assets.map((a) => (
-                <tr key={a.id}>
-                  {/* The identification photograph. A 40px square is enough to
-                      recognise the machine in a list; the image is a ~10 KB
-                      thumbnail so a full register of 200 rows is a couple of
-                      megabytes at most, and the browser caches each one. */}
-                  <td style={{ paddingTop: 4, paddingBottom: 4 }}>
-                    {a.has_photo ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={`/api/assets/${a.id}/photo`}
-                        alt=""
-                        width={40}
-                        height={40}
-                        style={{
-                          width: 40,
-                          height: 40,
-                          objectFit: 'cover',
-                          borderRadius: 4,
-                          border: '1px solid var(--border)',
-                          background: 'var(--surface-2)',
-                          display: 'block',
-                        }}
-                      />
-                    ) : (
-                      <div
-                        aria-hidden="true"
-                        style={{
-                          width: 40,
-                          height: 40,
-                          borderRadius: 4,
-                          border: '1px dashed var(--border)',
-                        }}
-                      />
-                    )}
-                  </td>
-                  <td className="mono" style={{ fontWeight: 600 }}>
-                    <Link href={`/app/assets/${a.id}`} style={{ textDecoration: 'underline' }}>
-                      {a.asset_tag}
-                    </Link>
-                  </td>
-                  <td>{a.description}</td>
-                  <td>{a.customer_name}</td>
-                  <td className="muted">{a.site_name ?? '—'}</td>
-                  <td>
-                    <span className={`pill pill-${a.status}`}>
-                      {statusLabel(a.status)}
-                    </span>
-                  </td>
-                  <td className="mono">{a.next_due_at ?? '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {/* useSearchParams() in the table needs a Suspense boundary or Next
+          opts the whole route into client-side rendering. */}
+      <Suspense
+        fallback={
+          <div className="card" style={{ padding: 40, textAlign: 'center' }}>
+            <p className="muted" style={{ margin: 0 }}>
+              Loading the register…
+            </p>
+          </div>
+        }
+      >
+        <RegisterTable
+          rows={result.rows}
+          truncated={result.truncated}
+          facets={result.facets}
+          customers={customers}
+          sites={sites}
+          isAdmin={admin}
+          limit={REGISTER_LIMIT}
+        />
+      </Suspense>
     </Shell>
   );
 }
