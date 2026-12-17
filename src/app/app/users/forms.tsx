@@ -7,8 +7,10 @@ import {
   setUserStatus,
   resetUserPassword,
   setUserSignatory,
+  removeUser,
   type UserState,
 } from './actions';
+import { actAsUserAction } from '@/app/actions';
 
 const EMPTY: UserState = {};
 
@@ -280,6 +282,79 @@ export function SignatoryToggle({
         {pending ? '…' : canSign ? 'Revoke' : 'Designate'}
       </button>
       <Message state={state} />
+    </form>
+  );
+}
+
+/**
+ * Remove a user and free their email address.
+ *
+ * One button, two possible outcomes, and the user is not asked to choose
+ * between them: the database counts how many records point at this person and
+ * deletes the row when there are none, or tombstone it (keeping the name on
+ * every history record, freeing the address) when there are.
+ *
+ * The confirmation is the browser's own — `confirm()` is ugly, but destroying
+ * an account is a decision that deserves a second click, and a two-step React
+ * state machine to say the same thing would be more to go wrong.
+ */
+export function RemoveButton({
+  id,
+  name,
+  email,
+}: {
+  id: string;
+  name: string;
+  email: string;
+}) {
+  const [state, action, pending] = useActionState<UserState, FormData>(
+    removeUser,
+    EMPTY
+  );
+
+  return (
+    <form
+      action={action}
+      onSubmit={(e) => {
+        const ok = window.confirm(
+          `Remove ${name} (${email})?\n\nIf they have never done anything, the account is deleted outright. If they have examinations or certificates against their name, the account is kept out of the list so the name stays on those records — and the email address becomes free to use again.`
+        );
+        if (!ok) e.preventDefault();
+      }}
+    >
+      <input type="hidden" name="id" value={id} />
+      <button
+        className="btn btn-danger"
+        style={{ height: 30, fontSize: 12 }}
+        disabled={pending}
+        title="Remove this user and free the email address"
+      >
+        {pending ? '…' : 'Remove'}
+      </button>
+      <Message state={state} />
+    </form>
+  );
+}
+
+/**
+ * Act as this user.
+ *
+ * Administrator only, and the page still refuses it server-side — this is the
+ * button, not the control. While acting, the session carries this user's role,
+ * so the administrator genuinely loses their own privileges until they switch
+ * back. The banner across the top of every page is how they get back.
+ */
+export function ActAsButton({ id, name }: { id: string; name: string }) {
+  return (
+    <form action={actAsUserAction}>
+      <input type="hidden" name="id" value={id} />
+      <button
+        className="btn btn-secondary"
+        style={{ height: 30, fontSize: 12 }}
+        title={`See the portal exactly as ${name} sees it`}
+      >
+        Act as
+      </button>
     </form>
   );
 }

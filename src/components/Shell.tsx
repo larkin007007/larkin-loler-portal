@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { requireUser } from '@/lib/auth';
 import { getBrand } from '@/lib/brand';
-import { logoutAction } from '@/app/actions';
+import { logoutAction, stopActingAsAction } from '@/app/actions';
 import { UserMenu } from './UserMenu';
 
 type NavItem = { href: string; label: string };
@@ -89,6 +89,38 @@ export async function Shell({
             role={user.role}
           />
         </header>
+
+        {/* ------------------------------------------------------- act-as ---
+            The banner is not decoration and it is not dismissible.
+
+            While an administrator is acting as somebody else, everything on the
+            screen — every number, every certificate, every "Approved by" name —
+            belongs to that person, and every write is recorded against their
+            user id. A person who forgets they are doing that, and then approves
+            something, has just put a colleague's name on a statutory record.
+            So the banner is always there, it says the colleague's name, and the
+            way out is the button on it.
+
+            It sits ABOVE the content, in the flow, so it cannot be scrolled
+            past or covered by a dialog.
+            ------------------------------------------------------------------ */}
+        {user.actingAs ? (
+          <div className="actas-bar" role="status" aria-live="polite">
+            <span className="actas-dot" aria-hidden="true" />
+            <span className="actas-text">
+              You are acting as{' '}
+              <strong>{user.name}</strong>
+              {user.role ? ` (${user.role.replace(/_/g, ' ')})` : ''}. Anything you
+              do is recorded against their account.
+            </span>
+            <form action={stopActingAsAction}>
+              <button type="submit" className="btn btn-secondary actas-back">
+                Switch back to {user.realName}
+              </button>
+            </form>
+          </div>
+        ) : null}
+
         <main className="content">{children}</main>
       </div>
     </div>

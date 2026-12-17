@@ -2,7 +2,7 @@ import { Shell } from '@/components/Shell';
 import { requireAdmin, tenantOf } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 import { staffNav } from '@/lib/nav';
-import { CreateUserForm, RoleForm, StatusButton, PasswordResetForm, SignatoryToggle } from './forms';
+import { CreateUserForm, RoleForm, StatusButton, PasswordResetForm, SignatoryToggle, RemoveButton, ActAsButton } from './forms';
 
 type Row = {
   id: string;
@@ -27,6 +27,7 @@ export default async function UsersPage() {
               to_char(u.last_login_at,'DD Mon YYYY HH24:MI') AS last_login_at
          FROM users u
          LEFT JOIN customers cu ON cu.id = u.customer_id
+        WHERE u.status <> 'removed'
         ORDER BY u.role, u.name`
     );
     const cu = await c.query(
@@ -68,6 +69,8 @@ export default async function UsersPage() {
               <th>Last sign-in</th>
               <th>Signatory</th>
               <th>Password</th>
+              <th></th>
+              <th></th>
               <th></th>
             </tr>
           </thead>
@@ -121,6 +124,20 @@ export default async function UsersPage() {
                 </td>
                 <td>
                   <StatusButton id={u.id} status={u.status} />
+                </td>
+                <td>
+                  {u.id === user.userId ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    <ActAsButton id={u.id} name={u.name} />
+                  )}
+                </td>
+                <td>
+                  {u.id === user.userId ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    <RemoveButton id={u.id} name={u.name} email={u.email} />
+                  )}
                 </td>
               </tr>
             ))}

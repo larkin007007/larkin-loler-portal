@@ -16,7 +16,114 @@ export type SessionUser = {
   role: string;
   /** true until the user has set a password of their own. */
   mustChange: boolean;
+
+  /**
+   * True while an administrator is acting as somebody else.
+   *
+   * When it is true, `userId` / `name` / `role` / `customerId` / `email` are all
+   * the TARGET's — every query and every RLS policy sees the user being acted
+   * as, not the administrator. The administrator's own identity is carried in
+   * `real*` below, which is what the banner and the switch-back button use.
+   */
+  actingAs: boolean;
+  /** Who is really signed in. Equal to the fields above when not acting. */
+  realUserId: string;
+  realName: string;
+  realEmail: string;
+  realRole: string;
 };
+
+/**
+ * What a session resolves to before the act-as check is applied.
+ *
+ * Kept private: nothing outside this file should ever assemble a SessionUser by
+ * hand, because the act-as re-check is the thing that makes impersonation safe
+ * and it must not be possible to skip it.
+ */
+type SessionRow = {
+  real_id: string;
+  real_organisation_id: string;
+  real_customer_id: string | null;
+  real_email: string;
+  real_name: string;
+  real_role: string;
+  real_must_change: boolean;
+  acting_as_user_id: string | null;
+  target_id: string | null;
+  target_customer_id: string | null;
+  target_email: string | null;
+  target_name: string | null;
+  target_role: string | null;
+  target_status: string | null;
+  target_organisation_id: string | null;
+};
+
+/**
+ * Apply the act-as flag, re-checking it every time.
+ *
+ * Three things must all still be true or the impersonation is ignored and the
+ * session falls back to the real administrator:
+ *
+ *   1. the REAL account is still an administrator. A role can be changed while
+ *      a session is open; a demoted administrator must not keep a borrowed
+ *      identity.
+ *   2. the target still exists, is active, and is in the same organisation.
+ *      There is no cross-tenant acting-as, ever.
+ *   3. the target is not the administrator's own row (a self-switch is a no-op).
+ *
+ * Falling back rather than throwing is deliberate: the session is still valid,
+ * the person is still signed in as themselves, and the surprise is small.
+ * Throwing would sign an administrator out mid-task for a reason that has
+ * nothing to do with them.
+ */
+function applyActingAs(row: SessionRow): SessionUser {
+  const real: SessionUser = {
+    userId: row.real_id,
+    organisationId: row.real_organisation_id,
+    customerId: row.real_customer_id,
+    email: row.real_email,
+    name: row.real_name,
+    role: row.real_role,
+    mustChange: row.real_must_change,
+    actingAs: false,
+    realUserId: row.real_id,
+    realName: row.real_name,
+    realEmail: row.real_email,
+    realRole: row.real_role,
+  };
+
+  const canAct = isAdmin(row.real_role);
+  const valid =
+    canAct &&
+    row.acting_as_user_id !== null &&
+    row.target_id !== null &&
+    row.target_role !== null &&
+    row.target_status === 'active' &&
+    row.target_organisation_id === row.real_organisation_id &&
+    row.target_id !== row.real_id;
+
+  if (!valid) return real;
+
+  return {
+    // the effective identity is the target's
+    userId: row.target_id as string,
+    organisationId: row.real_organisation_id,
+    customerId: row.target_customer_id,
+    email: row.target_email as string,
+    name: row.target_name as string,
+    role: row.target_role as string,
+    // The must-change gate exists so a shared password cannot be used to read
+    // statutory records. An administrator acting as somebody is already
+    // authorised, and bouncing them to "set a new password" for a colleague
+    // would be nonsense — and would let them change that colleague's password.
+    mustChange: false,
+    actingAs: true,
+    realUserId: row.real_id,
+    realName: row.real_name,
+    realEmail: row.real_email,
+    realRole: row.real_role,
+  };
+}
 
 /** Internal users can see the whole organisation; customer users only their own. */
 export const STAFF_ROLES = ['platform_admin', 'admin', 'examiner'] as const;
@@ -65,6 +172,13 @@ export async function authenticate(
       name: row.name,
       role: row.role,
       mustChange: row.must_change === true,
+      // A fresh sign-in is never an impersonation: the act-as flag lives on the
+      // session row, and this creates a new one.
+      actingAs: false,
+      realUserId: row.id,
+      realName: row.name,
+      realEmail: row.email,
+      realRole: row.role,
     };
   });
 }
@@ -76,7 +190,8 @@ export async function createSession(user: SessionUser): Promise<void> {
     await c.query(
       `INSERT INTO web_sessions (token_hash, user_id, organisation_id, expires_at)
        VALUES ($1, $2, $3, now() + ($4 || ' days')::interval)`,
-      [hashToken(raw), user.userId, user.organisationId, String(SESSION_DAYS)]
+      // realUserId, not userId: the session belongs to the person who signed in.
+      [hashToken(raw), user.realUserId, user.organisationId, String(SESSION_DAYS)]
     );
   });
   const jar = await cookies();
@@ -96,10 +211,29 @@ export async function getSession(): Promise<SessionUser | null> {
   if (!raw) return null;
 
   return await withAuthRole(async (c) => {
+    // Both identities in one query. The LEFT JOIN is what makes the act-as
+    // check cheap: a session with no impersonation returns NULLs for every
+    // target column, and applyActingAs() sees `acting_as_user_id IS NULL` and
+    // returns the real user untouched.
     const { rows } = await c.query(
-      `SELECT u.id, u.organisation_id, u.customer_id, u.email, u.name, u.role, u.must_change
+      `SELECT u.id                     AS real_id,
+              u.organisation_id        AS real_organisation_id,
+              u.customer_id            AS real_customer_id,
+              u.email                  AS real_email,
+              u.name                   AS real_name,
+              u.role                   AS real_role,
+              u.must_change            AS real_must_change,
+              s.acting_as_user_id,
+              t.id                     AS target_id,
+              t.customer_id            AS target_customer_id,
+              t.email                  AS target_email,
+              t.name                   AS target_name,
+              t.role                   AS target_role,
+              t.status                 AS target_status,
+              t.organisation_id        AS target_organisation_id
          FROM web_sessions s
          JOIN users u ON u.id = s.user_id
+         LEFT JOIN users t ON t.id = s.acting_as_user_id
         WHERE s.token_hash = $1
           AND s.revoked_at IS NULL
           AND s.expires_at > now()
@@ -108,15 +242,79 @@ export async function getSession(): Promise<SessionUser | null> {
     );
     const row = rows[0];
     if (!row) return null;
-    return {
-      userId: row.id,
-      organisationId: row.organisation_id,
-      customerId: row.customer_id,
-      email: row.email,
-      name: row.name,
-      role: row.role,
-      mustChange: row.must_change === true,
-    };
+    return applyActingAs(row as SessionRow);
+  });
+}
+
+/**
+ * Start acting as another user. Administrator only.
+ *
+ * The flag goes on the session row, so it is revoked by the same stroke as the
+ * session. It is deliberately NOT a cookie: a signed cookie needs a secret
+ * (APP_SECRET is not set in production) and would still have to be re-checked
+ * against the database on every request, which is where the real work is.
+ *
+ * The caller passes the target; every rule is checked here AND in the database
+ * on the next request, because a page that is not re-checked is a hole.
+ */
+export async function startActingAs(targetUserId: string): Promise<
+  { ok: true; name: string } | { ok: false; reason: string }
+> {
+  const user = await getSession();
+  if (!user) return { ok: false, reason: 'not_signed_in' };
+
+  // Only the real administrator may start this, not a borrowed identity.
+  if (!isAdmin(user.realRole)) {
+    return { ok: false, reason: 'not_an_administrator' };
+  }
+  if (user.actingAs) {
+    return { ok: false, reason: 'already_acting_as_someone' };
+  }
+  if (targetUserId === user.realUserId) {
+    return { ok: false, reason: 'that_is_you' };
+  }
+
+  const jar = await cookies();
+  const raw = jar.get(SESSION_COOKIE)?.value;
+  if (!raw) return { ok: false, reason: 'not_signed_in' };
+
+  return await withAuthRole(async (c) => {
+    // The target must be in the same organisation and active. No cross-tenant
+    // acting-as, ever: the session's organisation does not change, so a target
+    // from another tenant would produce a session that fails its own RLS.
+    const { rows } = await c.query(
+      `SELECT t.id, t.name, t.status, t.organisation_id
+         FROM users t
+        WHERE t.id = $1`,
+      [targetUserId]
+    );
+    const t = rows[0];
+    if (!t) return { ok: false, reason: 'no_such_user' };
+    if (t.organisation_id !== user.organisationId) {
+      return { ok: false, reason: 'different_organisation' };
+    }
+    if (t.status !== 'active') {
+      return { ok: false, reason: 'that_account_is_not_active' };
+    }
+
+    await c.query(
+      `UPDATE web_sessions SET acting_as_user_id = $1 WHERE token_hash = $2`,
+      [targetUserId, hashToken(raw)]
+    );
+    return { ok: true, name: t.name as string };
+  });
+}
+
+/** Stop acting as somebody else and return to your own account. */
+export async function stopActingAs(): Promise<void> {
+  const jar = await cookies();
+  const raw = jar.get(SESSION_COOKIE)?.value;
+  if (!raw) return;
+  await withAuthRole(async (c) => {
+    await c.query(
+      `UPDATE web_sessions SET acting_as_user_id = NULL WHERE token_hash = $1`,
+      [hashToken(raw)]
+    );
   });
 }
 

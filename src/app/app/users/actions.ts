@@ -329,3 +329,136 @@ export async function setUserSignatory(
       : `${row.name} is no longer a certificate signatory.`,
   };
 }
+
+/**
+ * Remove a user, and free their email address.
+ *
+ * Asked for by Larkin, 17 Dec 2026: "allow admin to remove users completely but
+ * keep their name on the history records.. as we can only use email address
+ * once - i need to release chris@larkineng.com".
+ *
+ * Two outcomes, and the database decides which by counting references:
+ *
+ *   no history   -> DELETE the row. Nothing points at it, nothing is lost, and
+ *                   the address is free because the row is gone.
+ *   has history  -> TOMBSTONE. The row stays (inspections.examiner_id is
+ *                   ON DELETE RESTRICT, and audit_events / documents /
+ *                   inspection_reviews are ON DELETE SET NULL — a hard delete
+ *                   would BLANK the name on every record, the opposite of the
+ *                   ask). status becomes 'removed', email is left as it was so
+ *                   history still reads correctly, and email_norm is rewritten
+ *                   to a tombstone value that frees the real address.
+ *
+ * The caller does not have to choose. It is reported back which happened.
+ */
+export async function removeUser(
+  _prev: UserState,
+  formData: FormData
+): Promise<UserState> {
+  const id = String(formData.get('id') ?? '');
+  if (!id) return { error: 'Missing user.' };
+
+  const user = await requireAdmin();
+  if (id === user.userId) {
+    return { error: 'You cannot remove your own account.' };
+  }
+
+  // Read the target and count its references in one transaction.
+  const info = await withTenant(tenantOf(user), async (c) => {
+    const { rows } = await c.query(
+      `SELECT id, name, email, role, status FROM users WHERE id = $1`,
+      [id]
+    );
+    const target = rows[0] as
+      | { id: string; name: string; email: string; role: string; status: string }
+      | undefined;
+    if (!target) return null;
+
+    const refs = await c.query(
+      `SELECT examinations, approvals, documents, labels_printed,
+              audit_entries, accounts_created
+         FROM user_history_refs($1)`,
+      [id]
+    );
+    const r = refs.rows[0] as Record<string, string | number>;
+    const total =
+      Number(r.examinations ?? 0) +
+      Number(r.approvals ?? 0) +
+      Number(r.documents ?? 0) +
+      Number(r.labels_printed ?? 0) +
+      Number(r.audit_entries ?? 0) +
+      Number(r.accounts_created ?? 0);
+
+    return { target, total };
+  });
+
+  if (!info) return { error: 'That user could not be found.' };
+
+  if (info.target.role === 'platform_admin' && user.role !== 'platform_admin') {
+    return {
+      error: 'Only a platform administrator can remove a platform administrator.',
+    };
+  }
+
+  try {
+    if (info.total === 0) {
+      // ---- nothing points at this person: delete the row outright ---------
+      await withTenant(tenantOf(user), async (c) => {
+        await c.query(`DELETE FROM users WHERE id = $1`, [id]);
+        await c.query(
+          `INSERT INTO audit_events (organisation_id, actor_user_id, action,
+                                     entity_type, entity_id, detail, outcome)
+           VALUES ($1, $2, 'user.deleted', 'user', $3, $4, 'ok')`,
+          [
+            user.organisationId,
+            user.userId,
+            id,
+            `${info.target.name} <${info.target.email}> removed; the address is free again`,
+          ]
+        );
+      });
+      await revokeSessions(id);
+      revalidatePath('/app/users');
+      return {
+        ok: `${info.target.name} was removed and ${info.target.email} is free to use again.`,
+      };
+    }
+
+    // ---- they have history: keep the row, free the address, blank nothing --
+    await withTenant(tenantOf(user), async (c) => {
+      await c.query(
+        `UPDATE users
+            SET status = 'removed',
+                email_norm = 'removed:' || id::text || ':' || email_norm,
+                removed_at = now(),
+                removed_by = $2,
+                can_sign_certificates = false
+          WHERE id = $1`,
+        [id, user.userId]
+      );
+      await c.query(
+        `INSERT INTO audit_events (organisation_id, actor_user_id, action,
+                                   entity_type, entity_id, detail, outcome)
+         VALUES ($1, $2, 'user.removed', 'user', $3, $4, 'ok')`,
+        [
+          user.organisationId,
+          user.userId,
+          id,
+          `${info.target.name} <${info.target.email}> removed from the user list; ` +
+            `name kept on ${info.total} record(s), address freed`,
+        ]
+      );
+    });
+    await revokeSessions(id);
+    revalidatePath('/app/users');
+    return {
+      ok: `${info.target.name} was removed and ${info.target.email} is free to use again. Their name is kept on the ${info.total} record(s) that point at them.`,
+    };
+  } catch (err) {
+    const e = err as { code?: string };
+    if (e.code === '42501') {
+      return { error: 'Your role is not permitted to remove that user.' };
+    }
+    return { error: 'The user could not be removed.' };
+  }
+}

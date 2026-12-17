@@ -49,6 +49,22 @@ export async function changePassword(
 
   const user = await requireUserForPasswordChange();
 
+  // While acting as somebody, the password page is out of bounds.
+  //
+  // "Full control as that user" means everything they can do. Changing their
+  // password is not something they can do to themselves without knowing the
+  // old one, and an administrator who could set it would be able to take the
+  // account over permanently and lock its owner out. An administrator already
+  // has `resetUserPassword` on the Users screen for the legitimate case, and
+  // that is recorded as an administrator's own act, in their own name. Doing it
+  // through a borrowed identity would only hide who did it.
+  if (user.actingAs) {
+    return {
+      error:
+        'You are acting as another user. Switch back to your own account to change your password — a user’s password is not something an administrator changes while signed in as them.',
+    };
+  }
+
   // Verify the current password against the stored hash.
   const stored = await withAuthRole(async (c) => {
     const { rows } = await c.query(

@@ -435,3 +435,33 @@ table.data tbody tr:hover { background: var(--surface-sunken); }
   --st-inactive-bg: #eeeeee;  --st-inactive-border:#111111; --st-inactive-text:#333333;
   --st-void-bg:     #111111;  --st-void-border:   #111111;  --st-void-text:   #ffffff;
 }
+
+/* ---- acting as another user ----------------------------------------------
+   The banner is not decoration and cannot be dismissed.
+
+   While an administrator is acting as somebody else, every number on the
+   screen belongs to that person and every write is recorded against their user
+   id. Someone who forgets, and then approves something, has just put a
+   colleague's name on a statutory record.
+
+   It sits in the flow above the content, so it cannot be scrolled past.
+   ------------------------------------------------------------------------- */
+.actas-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px var(--sp-5);
+  background: var(--st-due-bg);
+  border-bottom: var(--bw-1) solid var(--st-due-border);
+  color: var(--st-due-text);
+  font-size: var(--fs-sm);
+}
+.actas-dot {
+  flex: none; width: 8px; height: 8px; border-radius: 999px;
+  background: currentColor;
+}
+.actas-text { flex: 1 1 260px; min-width: 0; }
+.actas-back { height: 30px; font-size: 12px; }
+
+@media (max-width: 900px) {
+  .actas-bar { padding: 8px var(--sp-3); }
+  .actas-back { width: 100%; }
+}
