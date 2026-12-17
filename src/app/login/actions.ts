@@ -71,16 +71,33 @@ export async function loginAction(
     return { error: GENERIC };
   }
 
-  // 3. Success: clear the failure trail, stamp the login, audit it.
+  // 3. Success: record the attempt.
+  //
+  // `login_attempts` is the one table loler_auth holds INSERT on, so this is
+  // the only part of the success path that belongs in the pre-authentication
+  // role.
   await withAuthRole(async (c) => {
-    await c.query(`UPDATE users SET last_login_at = now() WHERE id = $1`, [user.userId]);
     await c.query(
       `INSERT INTO login_attempts (email_norm, ip, outcome) VALUES ($1, $2, 'ok')`,
       [email, ip]
     );
   }).catch(() => {});
 
-  // Audit within the tenant context so RLS permits the write.
+  // 4. Stamp the login and audit it, inside the tenant context.
+  //
+  // FIXED 17 Dec 2026. The stamp used to sit in the withAuthRole block above.
+  // loler_auth holds SELECT only on `users`, so `UPDATE users SET
+  // last_login_at` raised "permission denied for table users", the whole
+  // block rolled back, and the `.catch(() => {})` under it swallowed the
+  // error — so neither the stamp nor the `'ok'` attempt row was ever written.
+  // The symptom was the Last sign-in column on the Users screen reading
+  // "never" for every account, including accounts with live sessions.
+  //
+  // loler_app can write the row: users_update_admin permits it for an
+  // administrator, `id = current_actor()` permits it for everybody else on
+  // their own row, and last_login_at is not one of the columns
+  // guard_user_privileged_columns protects. Verified against the live
+  // database as admin, examiner and customer_admin.
   const { withTenant } = await import('@/lib/db');
   await withTenant(
     {
@@ -90,6 +107,9 @@ export async function loginAction(
       customerId: user.customerId,
     },
     async (c) => {
+      await c.query(`UPDATE users SET last_login_at = now() WHERE id = $1`, [
+        user.userId,
+      ]);
       await c.query(
         `INSERT INTO audit_events (organisation_id, actor_user_id, action, outcome, ip, user_agent)
          VALUES ($1, $2, 'auth.login', 'ok', $3, $4)`,
