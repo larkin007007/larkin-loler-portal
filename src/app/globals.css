@@ -658,3 +658,35 @@ th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--text); }
   .pager-count { width: 100%; }
   .pager-size { width: 100%; }
 }
+
+/* ==========================================================================
+   IMPORT — added 17 Dec 2026.
+
+   The customer picker: nearest matches at the top, then everything else
+   alphabetically, with a box to type in. Rows are buttons because picking one
+   is an action, not a selection — there is no "what is selected" state to
+   carry afterwards.
+   ========================================================================== */
+
+.pick-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.pick-row:last-child { border-bottom: 0; }
+.pick-row:hover { background: var(--surface-sunken); }
+.pick-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+/* The row that is already chosen. Without a mark, reopening the list is a
+   guessing game about which of forty names is the current answer. */
+.pick-row[aria-current='true'] { background: var(--surface-sunken); font-weight: 700; }
+.pick-note { margin-left: auto; font-size: 11px; white-space: nowrap; }

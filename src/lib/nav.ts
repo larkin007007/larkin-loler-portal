@@ -23,6 +23,7 @@ export function staffNav(user: SessionUser): { href: string; label: string }[] {
     ...(admin
       ? [
           { href: '/app/customers', label: 'Customers' },
+          { href: '/app/import', label: 'Import' },
           { href: '/app/users', label: 'Users' },
           { href: '/app/branding', label: 'Branding' },
         ]
