@@ -13,9 +13,9 @@
 -- The distinction is deliberate. Creating a customer is the same kind of act as
 -- creating an asset: an examiner standing in front of a machine that is not on
 -- the register yet should be able to put it there, and that needs the customer
--- row. Carting about an existing customer record — renaming it, changing its
--- account ref, deleting it — is a change to something other people's assets and
--- certificates already point at, so it stays with administrators.
+-- row. Changing or removing an existing customer record — renaming it, editing
+-- its account ref, deleting it — is a change to something other people's assets
+-- and certificates already point at, so it stays with administrators.
 --
 -- Depends on: 009-admin-only-writes (the policy this replaces),
 --             014-untested-assets (which made the same change for assets).
