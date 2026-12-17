@@ -1,5 +1,5 @@
 import { Shell } from '@/components/Shell';
-import { requireAdmin, tenantOf } from '@/lib/auth';
+import { requireStaff, tenantOf, isAdmin } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 import { staffNav } from '@/lib/nav';
 import { setPublicVisibility } from './actions';
@@ -17,7 +17,11 @@ type Row = {
 };
 
 export default async function CustomersPage() {
-  const user = await requireAdmin();
+  // Every staff role may open this screen and add a customer (migration 019).
+  // The public-visibility control below is still administrator-only, which the
+  // database trigger also refuses for anyone below admin.
+  const user = await requireStaff();
+  const admin = isAdmin(user.role);
 
   const rows = await withTenant(tenantOf(user), async (c) => {
     const { rows } = await c.query(
@@ -36,7 +40,7 @@ export default async function CustomersPage() {
   });
 
   return (
-    <Shell nav={staffNav(user)} title="Customers" scope="admin">
+    <Shell nav={staffNav(user)} title="Customers" scope={admin ? 'admin' : 'examiner'}>
       <h1 style={{ fontSize: 26, fontWeight: 700, margin: '0 0 6px' }}>
         Customers
       </h1>
@@ -99,20 +103,26 @@ export default async function CustomersPage() {
                         >
                           {on ? 'Public' : 'Not public'}
                         </span>
-                        <form action={setPublicVisibility}>
-                          <input type="hidden" name="customerId" value={r.id} />
-                          <input
-                            type="hidden"
-                            name="value"
-                            value={on ? 'opt_out' : 'opt_in'}
-                          />
-                          <button
-                            className="btn btn-secondary"
-                            style={{ height: 30, fontSize: 12 }}
-                          >
-                            {on ? 'Disable' : 'Enable'}
-                          </button>
-                        </form>
+                        {/* Turning a customer's public page on is an administrative
+                            decision (sign-off: "public visibility optional but only
+                            administrator can enable"). An examiner can add a
+                            customer; they cannot open it to the public. */}
+                        {admin ? (
+                          <form action={setPublicVisibility}>
+                            <input type="hidden" name="customerId" value={r.id} />
+                            <input
+                              type="hidden"
+                              name="value"
+                              value={on ? 'opt_out' : 'opt_in'}
+                            />
+                            <button
+                              className="btn btn-secondary"
+                              style={{ height: 30, fontSize: 12 }}
+                            >
+                              {on ? 'Disable' : 'Enable'}
+                            </button>
+                          </form>
+                        ) : null}
                       </div>
                     </td>
                   </tr>
@@ -123,7 +133,7 @@ export default async function CustomersPage() {
         </div>
       )}
 
-      {rows.length > 0 && (
+      {rows.length > 0 && admin ? (
         <div className="card" style={{ padding: 20, marginTop: 20 }}>
           <h2 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 12px' }}>
             Add a site
@@ -132,11 +142,11 @@ export default async function CustomersPage() {
             customers={rows.map((r) => ({ id: r.id, name: r.name }))}
           />
         </div>
-      )}
+      ) : null}
 
       <p className="muted" style={{ marginTop: 16, fontSize: 12 }}>
-        Every change here is recorded in the audit trail with the administrator
-        who made it.
+        Every change here is recorded in the audit trail with the person who made
+        it.
       </p>
     </Shell>
   );

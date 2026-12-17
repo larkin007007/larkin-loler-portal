@@ -331,6 +331,17 @@ export function RegisterTable({
           }}
         >
           {notice.ok}
+          {/* A plain link, not router.push: the queue page is a server
+              component and this makes the navigation a fresh request, so the
+              count on the other side cannot be a cached one. */}
+          {notice.ok.startsWith('Added ') ? (
+            <>
+              {' '}
+              <Link href="/app/work-queue" style={{ textDecoration: 'underline' }}>
+                See the work queue
+              </Link>
+            </>
+          ) : null}
         </div>
       ) : null}
 

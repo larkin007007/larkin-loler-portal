@@ -42,12 +42,11 @@ import { pickList } from '@/lib/customer-match';
 type Props = {
   /** existing customers, for the pickers */
   customers: { id: string; name: string; account_ref: string | null }[];
-  isAdmin: boolean;
 };
 
 type Kind = 'assets' | 'customers';
 
-export function ImportClient({ customers, isAdmin }: Props) {
+export function ImportClient({ customers }: Props) {
   const [kind, setKind] = useState<Kind>('assets');
   const [file, setFile] = useState<File | null>(null);
   const [reading, setReading] = useState(false);
@@ -235,8 +234,6 @@ export function ImportClient({ customers, isAdmin }: Props) {
               setKind('customers');
               reset();
             }}
-            disabled={!isAdmin}
-            title={isAdmin ? undefined : 'Only an administrator can add customers.'}
           >
             Customers
           </button>
@@ -415,7 +412,6 @@ export function ImportClient({ customers, isAdmin }: Props) {
                 name="policy"
                 checked={policy === 'add'}
                 onChange={() => setPolicy('add')}
-                disabled={!isAdmin}
                 style={{ marginTop: 3 }}
               />
               <span>
@@ -423,11 +419,9 @@ export function ImportClient({ customers, isAdmin }: Props) {
                 not matched by hand.
                 <span className="muted">
                   {' '}
-                  {!isAdmin
-                    ? 'Only an administrator can add customers, so you have to pick one from the list.'
-                    : willCreate === 0
-                      ? 'Nothing would be created.'
-                      : `${willCreate} would be created.`}
+                  {willCreate === 0
+                    ? 'Nothing would be created.'
+                    : `${willCreate} would be created.`}
                 </span>
               </span>
             </label>
@@ -445,7 +439,7 @@ export function ImportClient({ customers, isAdmin }: Props) {
             {writing
               ? 'Importing…'
               : kind === 'assets'
-                ? `Import ${preview && preview.ok ? preview.rowCount.toLocaleString('en-GB') : ''} assets`
+                ? `Import ${preview && preview.ok ? preview.rowCount.toLocaleString('en-GB') : ''} asset${preview && preview.ok && preview.rowCount === 1 ? '' : 's'}`
                 : `Import ${customerPreview ? customerPreview.rowCount.toLocaleString('en-GB') : ''} customers`}
           </button>
           <button type="button" className="btn btn-secondary" onClick={reset} disabled={writing}>

@@ -136,6 +136,23 @@ export function isAdmin(role: string): boolean {
   return (ADMIN_ROLES as readonly string[]).includes(role);
 }
 
+/**
+ * Who may create a customer.
+ *
+ * Migration 019 made this every staff role: an examiner standing in front of a
+ * machine that is not on the register yet has to be able to put the customer it
+ * belongs to on the register as well. Changing or deleting one is still
+ * administrator-only — other people's assets and certificates point at a
+ * customer record, so it is not the same kind of act as creating one.
+ *
+ * Named separately from isAdmin because the two have come apart: this is not
+ * "is an administrator", it is "may add a customer row", and the policy in the
+ * database is the real control. This only decides what the screen offers.
+ */
+export function canCreateCustomers(role: string): boolean {
+  return isStaff(role);
+}
+
 /** hash the opaque session token — the raw value is never stored (Ch.19) */
 function hashToken(raw: string): string {
   return createHash('sha256').update(raw).digest('hex');

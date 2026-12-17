@@ -45,7 +45,7 @@ export default async function ImportPage() {
         written, and if anything is wrong you get told which row and what to fix.
       </p>
 
-      <ImportClient customers={customers} isAdmin={admin} />
+      <ImportClient customers={customers} />
 
       <section style={{ marginTop: 28, maxWidth: '72ch' }}>
         <h2 style={{ fontSize: 17, fontWeight: 700, margin: '0 0 8px' }}>

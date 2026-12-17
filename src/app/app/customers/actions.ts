@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { requireAdmin, tenantOf, isAdmin } from '@/lib/auth';
+import { requireStaff, requireAdmin, tenantOf } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 
 /**
@@ -43,7 +43,9 @@ export async function createCustomer(
 
   if (name.length < 2) return { error: 'Enter the customer name.' };
 
-  const user = await requireAdmin();
+  // Any staff role may create a customer (migration 019). The policy in the
+  // database is the control; this only stops a pointless round trip.
+  const user = await requireStaff();
 
   try {
     await withTenant(tenantOf(user), async (c) => {
@@ -63,6 +65,9 @@ export async function createCustomer(
     // 23505 unique_violation on (organisation_id, account_ref)
     if (e.code === '23505') {
       return { error: `That account reference is already in use.` };
+    }
+    if (e.code === '42501') {
+      return { error: 'Your role cannot add customers.' };
     }
     return { error: 'The customer could not be created.' };
   }

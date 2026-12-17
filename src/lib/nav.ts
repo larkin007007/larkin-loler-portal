@@ -20,10 +20,13 @@ export function staffNav(user: SessionUser): { href: string; label: string }[] {
     { href: '/app/certificates', label: 'Certificates' },
     { href: '/app/documents', label: 'Documents' },
     { href: '/app/labels', label: 'Labels' },
+    // Every staff role may add a customer — by hand and during an import
+    // (migration 019). An examiner in front of a machine that is not on the
+    // register needs to be able to put the customer it belongs to on it too.
+    { href: '/app/customers', label: 'Customers' },
+    { href: '/app/import', label: 'Import' },
     ...(admin
       ? [
-          { href: '/app/customers', label: 'Customers' },
-          { href: '/app/import', label: 'Import' },
           { href: '/app/users', label: 'Users' },
           { href: '/app/branding', label: 'Branding' },
         ]

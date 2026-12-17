@@ -232,16 +232,6 @@ export async function commitAssetImport(
     return { error: 'Choose a spreadsheet to import.' };
   }
   const policy: Policy = String(formData.get('policy') ?? 'refuse') === 'add' ? 'add' : 'refuse';
-  // An examiner may import assets but cannot create customers (RLS: customers
-  // INSERT is admin only). Say so here rather than letting the insert fail with
-  // a row-level-security error halfway through.
-  if (policy === 'add' && !isAdmin(user.role)) {
-    return {
-      error:
-        'Only an administrator can add new customers. Pick the customer it means ' +
-        'from the list, or ask an administrator to do this import.',
-    };
-  }
 
   let grid: SheetRow[];
   try {
@@ -512,10 +502,9 @@ export type CustomerPreview =
 export type CustomerPreviewState = { preview?: CustomerPreview; error?: string };
 
 export async function previewCustomerImport(formData: FormData): Promise<CustomerPreviewState> {
+  // Any staff role may create customers during an import as well as by hand
+  // (migration 019). The customers INSERT policy is the control.
   const user = await requireStaff();
-  if (!isAdmin(user.role)) {
-    return { error: 'Only an administrator can add customers.' };
-  }
 
   const file = formData.get('file');
   if (!(file instanceof File) || file.size === 0) {
@@ -574,10 +563,9 @@ export async function commitCustomerImport(
   _prev: CommitResult,
   formData: FormData
 ): Promise<CommitResult> {
+  // Any staff role may create customers during an import as well as by hand
+  // (migration 019). The customers INSERT policy is the control.
   const user = await requireStaff();
-  if (!isAdmin(user.role)) {
-    return { error: 'Only an administrator can add customers.' };
-  }
 
   const file = formData.get('file');
   if (!(file instanceof File) || file.size === 0) {
