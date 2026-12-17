@@ -21,6 +21,21 @@ tsconfig.tsbuildinfo
 .s3check/
 
 # The deployment SQL mirrored from the loler repo (tools/sync-sql.sh regenerates it).
-# Kept out of git so the two repos cannot drift apart silently — `loler/db/` is
-# the source of truth.
-public/sql/
+#
+# CHANGED 17 Dec 2026 — THIS USED TO BE GITIGNORED, AND THAT MADE /sql A 404.
+#
+# Vercel builds from GitHub, not from this sandbox. With the folder ignored, the
+# files never reached the repo, so public/sql/ did not exist in the deployed
+# build and every download link on /sql — and the page itself — returned 404.
+# Larkin went to fetch migration 016 from exactly that link and the file was not
+# there. The one page whose whole job is to hand somebody the SQL they need to
+# paste could not hand anybody anything.
+#
+# The drift the original comment was guarding against is real but it is the
+# smaller problem: tools/sync-sql.sh regenerates this folder from loler/db/*,
+# and a stale copy says so on /sql (each card shows its line count and the
+# original filename). `loler/db/` is still the source of truth; this is a
+# published mirror, and it has to be in the repo to be published.
+#
+# (The ignore pattern was removed. To re-sync the mirror, run
+#  tools/sync-sql.sh — it regenerates this folder from loler/db/*.)
