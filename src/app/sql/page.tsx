@@ -5,7 +5,7 @@ import { useState } from 'react';
 /**
  * Temporary download page for the deployment SQL.
  *
- * The sixteen files live in the `loler` repo, not in this one, and they are meant
+ * The eighteen files live in the `loler` repo, not in this one, and they are meant
  * to be pasted into Supabase's SQL Editor one at a time. This page exists so
  * they can be reached without a git clone: numbered names, in run order, with
  * a one-click copy for each.
@@ -194,6 +194,28 @@ const FILES: SqlFile[] = [
     fails:
       'If it stops on "public_asset_photo() is owned by X", the function would return nothing — the error prints the ALTER FUNCTION ... OWNER TO postgres fix.',
   },
+  {
+    n: 17,
+    file: '17-016-due-notifications.sql',
+    original: 'db/migrations/016-due-notifications.sql',
+    lines: 389,
+    title: '016 — Due notifications',
+    what:
+      'The notification ladder: one row per reminder (30 days before, then 7, 14 and 21 days overdue) plus due_notifications to record what was raised and when. Platform-wide defaults live with a null organisation_id and every tenant inherits them, so the ladder is defined in one place and a tenant can still add its own rungs. Also due_rung_status() — the function the Due & overdue board reads.',
+    fails:
+      'If it stops on "expected 4 platform ladder rungs, found 8", the file was interrupted part-way through. Re-run it; it is written to be safe to run more than once.',
+  },
+  {
+    n: 18,
+    file: '18-017-remove-user-and-act-as.sql',
+    original: 'db/migrations/017-remove-user-and-act-as.sql',
+    lines: 287,
+    title: '017 — Remove a user, act as a user',
+    what:
+      'Adds the removed status, removed_at and removed_by, user_history_refs() (how many examinations, approvals, documents, labels and audit entries a user is attached to), an administrator DELETE policy and guard_user_delete(), which refuses to delete a platform administrator or yourself. Also web_sessions.acting_as_user_id, the column behind "act as another user".',
+    fails:
+      'Needs step 2 done first (the users and web_sessions tables). Run it before using the Remove or Act as buttons on the Users screen — the app reads these columns.',
+  },
 ];
 
 const PASSWORD_STEP = `ALTER ROLE loler_connector PASSWORD '<paste-your-generated-hex-here>';`;
@@ -355,7 +377,7 @@ export default function SqlPage() {
       </section>
 
       <p style={{ opacity: 0.75, marginTop: 0 }}>
-        Sixteen files. Paste them into the Supabase SQL Editor{' '}
+        Eighteen files. Paste them into the Supabase SQL Editor{' '}
         <strong>one at a time, in this order</strong>. Each file is a separate
         query. Order matters: 002 alters tables that 2-schema creates, 007
         revokes Supabase&apos;s default grants and must run after it, and every
@@ -412,7 +434,7 @@ export default function SqlPage() {
         }}
       >
         <strong style={{ fontSize: 17 }}>
-          ✅ All 16 cards done — now prove it worked
+          ✅ All 18 cards done — now prove it worked
         </strong>
         <p style={{ margin: '10px 0' }}>
           Running the cards successfully means the SQL executed. It does not
@@ -591,7 +613,7 @@ export default function SqlPage() {
             fontWeight: 600,
           }}
         >
-          Download all 16 as a zip
+          Download all 18 as a zip
         </a>
         <span style={{ opacity: 0.7, fontSize: 14 }}>
           or copy each one below
