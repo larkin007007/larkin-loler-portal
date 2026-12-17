@@ -1046,10 +1046,24 @@ function BulkBar({
       </>
     ) : null;
 
+  // NO onSubmit = e.preventDefault() ON THIS FORM.
+  //
+  // It was here, and it silently disabled every button inside it. React
+  // dispatches the onSubmit listener before its own form-action listener; by
+  // the time the action listener runs, nativeEvent.defaultPrevented is true, so
+  // React takes the "already handled elsewhere" branch and the server action is
+  // never called. Proven with a headless browser on a minimal reproduction:
+  // with onSubmit the action returned nothing; without it, the action ran. The
+  // markup looked fine and nothing errored — the rows simply never reached the
+  // work queue.
+  //
+  // Nothing is lost by removing it: React calls preventDefault() itself before
+  // invoking a function formAction, so the form cannot natively submit. That is
+  // the only job onSubmit was doing.
+
   return (
     <form
       className="bulk-bar"
-      onSubmit={(e) => e.preventDefault()}
       aria-label="Bulk actions on the selected assets"
     >
       <strong style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
