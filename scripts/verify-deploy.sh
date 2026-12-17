@@ -27,23 +27,76 @@ ok()   { printf '  \033[32mPASS\033[0m  %s\n' "$1"; pass=$((pass+1)); }
 bad()  { printf '  \033[31mFAIL\033[0m  %s\n' "$1"; fail=$((fail+1)); }
 note() { printf '        %s\n' "$1"; }
 
+# --- pin the address ------------------------------------------------------
+#
+# This script answers one question: is the deployment correct? It must not
+# report a failure caused by a resolver nobody controls.
+#
+# When a domain's A record is changed, the old address stays in caches until
+# its TTL expires — two hours for the IONOS zone this portal sits in. While
+# both addresses are still in circulation a lookup can return the old one,
+# the connection goes to a server that no longer serves the domain, and TLS
+# fails with "alert internal error". Nothing is wrong with the deployment;
+# half the lookups are just stale. It also fails intermittently, which is
+# worse than failing always.
+#
+# So: ask the domain's own nameservers what the address is, pin curl to it
+# with --resolve, and print it. If the answer is wrong the real checks still
+# fail — this removes the cache, not the check.
+#
+# Override with VERIFY_PIN=host:port:ip if you want a specific edge.
+hst="$(echo "$BASE" | sed -E 's|^https?://||; s|/.*$||; s|:.*$||')"
+cport="443"; case "$BASE" in http://*) cport="80";; esac
+
+PIN=""
+if [ -n "${VERIFY_PIN:-}" ]; then
+  PIN="$VERIFY_PIN"
+elif command -v dig >/dev/null 2>&1; then
+  found=""
+  apex="${hst#www.}"
+  # Ask the domain's own nameservers first: they are the source of truth.
+  for one in $(dig +short NS "$apex" 2>/dev/null || true); do
+    found="$(dig +short "$hst" "@$one" 2>/dev/null | grep -E '^[0-9.]+$' | head -1 || true)"
+    [ -n "$found" ] && break
+  done
+  # Fall back to a public resolver when the nameservers cannot be reached.
+  if [ -z "$found" ]; then
+    found="$(dig +short A "$hst" @1.1.1.1 2>/dev/null | grep -E '^[0-9.]+$' | head -1 || true)"
+  fi
+  [ -n "$found" ] && PIN="$hst:$cport:$found"
+fi
+
+if [ -n "$PIN" ]; then
+  RESOLVE=("--resolve" "$PIN")
+  # The http:// redirect check talks to port 80 — pin that too, or it is the
+  # one request that can still land on the stale address.
+  if [ "$cport" = "443" ]; then
+    RESOLVE+=("--resolve" "$hst:80:${PIN##*:}")
+  fi
+else
+  RESOLVE=()
+fi
+
 # A tiny HTTP helper: prints "status location" for a request.
-req() { curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -m 20 "$@"; }
+req() { curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -m 20 "${RESOLVE[@]}" "$@" 2>/dev/null; }
 
 echo
 echo "Verifying $BASE"
+if [ -n "$PIN" ]; then
+  echo "  (address ${PIN##*:} — from the domain's own nameservers; VERIFY_PIN to override)"
+fi
 echo "────────────────────────────────────────────────────────────"
 
 echo
 echo "1. TLS and reachability"
 
-body="$(curl -sI -m 20 "$BASE/" 2>/dev/null | head -1 | tr -d '\r')"
+body="$(curl -sI -m 20 --retry 4 --retry-all-errors "${RESOLVE[@]}" "$BASE/" 2>/dev/null | head -1 | tr -d '\r')"
 case "$body" in
   *" 200"*|*" 307"*|*" 302"*) ok "root responds: $body" ;;
   *) bad "root did not respond correctly: ${body:-no response}" ;;
 esac
 
-proto="$(curl -s -o /dev/null -w '%{http_code}' -m 20 "http://$(echo "$BASE" | sed 's|https\?://||')/" 2>/dev/null)"
+proto="$(curl -s -o /dev/null -w '%{http_code}' -m 20 --retry 4 --retry-all-errors "${RESOLVE[@]}" "http://$(echo "$BASE" | sed 's|https\?://||')/" 2>/dev/null)"
 if [ "$proto" = "301" ] || [ "$proto" = "308" ] || [ "$proto" = "302" ]; then
   ok "http redirects to https ($proto)"
 else
@@ -73,7 +126,7 @@ echo "3. Public status page"
 # An invalid token must render the dead-label page, NOT an error and NOT a
 # redirect to login. Ch.8: a dead token is not an outcome, and the page never
 # prompts for sign-in.
-code="$(curl -s -o /tmp/loler_verify_dead.html -w '%{http_code}' -m 20 \
+code="$(curl -s -o /tmp/loler_verify_dead.html -w '%{http_code}' -m 20 --retry 4 --retry-all-errors "${RESOLVE[@]}" \
         "$BASE/a/0000000000000000000000")"
 if [ "$code" = "200" ]; then
   ok "unknown token returns 200 (the dead-label page)"
@@ -88,7 +141,7 @@ fi
 # `..` in the path with a plain-text 400 (server: Vercel, no HTML, no stack
 # trace) before Next.js is invoked at all. Both are safe outcomes. What would
 # not be safe is a 200 that renders a certificate, so the body is checked too.
-trav_code="$(curl -s -o /tmp/loler_verify_trav.html -w '%{http_code}' -m 20 \
+trav_code="$(curl -s -o /tmp/loler_verify_trav.html -w '%{http_code}' -m 20 --retry 4 --retry-all-errors "${RESOLVE[@]}" \
               "$BASE/a/..%2F..%2Fetc%2Fpasswd")"
 if [ "$trav_code" = "400" ] || [ "$trav_code" = "404" ]; then
   # Platform rejection. Confirm it is the bare platform error, not our page.
@@ -109,7 +162,7 @@ fi
 
 # The same traversal with percent-encoded dots slips past the edge and reaches
 # the app. It must land on the dead-label page, not a certificate.
-enc_code="$(curl -s -o /tmp/loler_verify_trav2.html -w '%{http_code}' -m 20 \
+enc_code="$(curl -s -o /tmp/loler_verify_trav2.html -w '%{http_code}' -m 20 --retry 4 --retry-all-errors "${RESOLVE[@]}" \
              "$BASE/a/%2E%2E%2Fetc%2Fpasswd")"
 if [ "$enc_code" = "200" ] && grep -qi 'no longer active' /tmp/loler_verify_trav2.html 2>/dev/null; then
   ok "percent-encoded traversal renders the dead-label page, not a record"
@@ -138,7 +191,7 @@ fi
 if [ -n "${LOLER_TEST_TOKEN:-}" ]; then
   echo
   echo "3b. Live token ${LOLER_TEST_TOKEN:0:8}…"
-  code="$(curl -s -o /tmp/loler_verify_live.html -w '%{http_code}' -m 20 \
+  code="$(curl -s -o /tmp/loler_verify_live.html -w '%{http_code}' -m 20 --retry 4 --retry-all-errors "${RESOLVE[@]}" \
           "$BASE/a/$LOLER_TEST_TOKEN")"
   [ "$code" = "200" ] && ok "live token returns 200" || bad "live token returned $code"
   if grep -qE 'OUT OF SERVICE|IN TEST|DUE|OVERDUE' /tmp/loler_verify_live.html; then
@@ -171,7 +224,7 @@ note "automated check: add these to CI once a test login exists"
 echo
 echo "5. Security headers"
 
-hdrs="$(curl -sI -m 20 "$BASE/login" 2>/dev/null | tr -d '\r')"
+hdrs="$(curl -sI -m 20 --retry 4 --retry-all-errors "${RESOLVE[@]}" "$BASE/login" 2>/dev/null | tr -d '\r')"
 echo "$hdrs" | grep -qi 'x-content-type-options' \
   && ok "X-Content-Type-Options present" \
   || note "X-Content-Type-Options not set"
@@ -182,7 +235,7 @@ echo "$hdrs" | grep -qi 'strict-transport-security' \
 echo
 echo "6. robots.txt"
 
-rb="$(curl -s -m 20 "$BASE/robots.txt" 2>/dev/null)"
+rb="$(curl -s -m 20 --retry 4 --retry-all-errors "${RESOLVE[@]}" "$BASE/robots.txt" 2>/dev/null)"
 echo "$rb" | grep -q 'Disallow: /a/' \
   && ok "robots.txt disallows /a/" \
   || bad "robots.txt does not disallow /a/"
