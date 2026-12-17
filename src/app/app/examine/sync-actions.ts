@@ -156,6 +156,110 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
 }
 
 /**
+ * THE WORK QUEUE, AS THE EXAMINE SCREEN SEES IT.
+ *
+ * Asked for by Larkin, 18 Dec 2026: "when in a queue and an examiner starts
+ * testing as they proceed I want it to automatically start the next test."
+ *
+ * That sentence has a shape. An examiner with a morning's work in front of them
+ * does not want to walk back to a list between assets: they want to finish one,
+ * press save, and have the next one already open. So the capture form asks for
+ * the queue, gets an ORDERED list of assets, and moves through it.
+ *
+ * THE ORDER IS THE WORK QUEUE'S ORDER — customer name, then asset tag — because
+ * that is the order the work queue page shows. A form that walked the queue in
+ * a different order from the page would send the examiner to a different asset
+ * than the one they had just read on the list.
+ *
+ * A QUEUED ASSET THAT IS ENQUEUED TWICE IS ONE ROW: UNIQUE (organisation_id,
+ * asset_id) in migration 018, so the list is a set by construction.
+ *
+ * WHAT IT IS NOT: it does not assign anything, and it does not mark anything
+ * done. `assigned_to` is left alone — there is no scheduling feature (see
+ * work-queue/page.tsx). What "done" means is on the client: a queued asset that
+ * has an unsynced draft against it, or one that has been examined today, is
+ * skipped. The server has no opinion on progress and the queue entry survives
+ * the examination on purpose: taking an asset off the list is a separate
+ * decision, made by a person, on the work queue page.
+ */
+export type QueuedAsset = {
+  /** exam_queue.id — the queue entry, not the asset */
+  queueId: string;
+  assetId: string;
+  assetTag: string;
+  description: string;
+  customerId: string;
+  customerName: string;
+  status: string;
+  nextDueAt: string | null;
+  note: string | null;
+  /** already examined today — the examiner has finished with it this session */
+  examinedToday: boolean;
+};
+
+export async function fetchWorkQueue(): Promise<QueuedAsset[]> {
+  const user = await requireStaff();
+
+  return withTenant(tenantOf(user), async (c) => {
+    const { rows } = await c.query<{
+      queue_id: string;
+      asset_id: string;
+      asset_tag: string;
+      description: string;
+      customer_id: string;
+      customer_name: string;
+      status: string;
+      next_due_at: string | null;
+      note: string | null;
+      examined_today: boolean;
+    }>(
+      // examinedToday is read from `inspections`, not `assets.last_examined_at`,
+      // because the latter is only written when an administrator APPROVES the
+      // certificate (lib/issue.ts). An examiner who has just finished an asset
+      // has queued it for approval and the asset row has not moved yet — the
+      // date would still be last year's, and the form would hand them the same
+      // asset back. The inspection exists the moment the device syncs, which is
+      // seconds after Save, so that is the honest question to ask.
+      //
+      // Dated by examined_at in the server's own timezone rather than a
+      // client-supplied date: the device's clock is not the authority on what
+      // day it is, and this only decides which asset comes next, so it fails
+      // safe either way.
+      `SELECT q.id            AS queue_id,
+              a.id            AS asset_id,
+              a.asset_tag,
+              a.description,
+              q.customer_id,
+              q.customer_name,
+              a.status,
+              to_char(a.next_due_at, 'YYYY-MM-DD') AS next_due_at,
+              q.note,
+              EXISTS (
+                SELECT 1 FROM inspections i
+                 WHERE i.asset_id = a.id
+                   AND i.examined_at >= date_trunc('day', now())
+              ) AS examined_today
+         FROM exam_queue_board q
+         JOIN assets a ON a.id = q.asset_id
+        WHERE a.deleted_at IS NULL
+        ORDER BY q.customer_name COLLATE "C", a.asset_tag COLLATE "C"`
+    );
+    return rows.map((r) => ({
+      queueId: r.queue_id,
+      assetId: r.asset_id,
+      assetTag: r.asset_tag,
+      description: r.description,
+      customerId: r.customer_id,
+      customerName: r.customer_name,
+      status: r.status,
+      nextDueAt: r.next_due_at,
+      note: r.note,
+      examinedToday: r.examined_today,
+    }));
+  });
+}
+
+/**
  * The register, so the examination form opens with no network at all.
  * Spec Ch.7: "The examiner experience — Offline, one-handed, gloved, in a
  * basement" and Ch.16: "a reference cache of the day's assets".

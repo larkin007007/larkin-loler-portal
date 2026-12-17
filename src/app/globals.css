@@ -539,6 +539,67 @@ th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--text); }
 }
 .bulk-ok { font-size: var(--fs-sm); color: var(--st-in-text); }
 
+/* ---- the action notice ----
+   FIXED to the viewport, not in the flow.
+
+   Reported 18 Dec 2026: "they add to the queue, however this green msg either
+   shows too fast or not appearing at all." Both halves had the same cause and
+   it was not a race:
+
+     * the message in the bulk bar (.bulk-ok) vanished the instant the bar did,
+       which is the same frame — clearSelection() empties the selection, the bar
+       unmounts, the sentence goes with it. Measured: one paint.
+     * the page-level one was rendered at the TOP of the content, above the
+       toolbar. A person ticking rows on a full register has scrolled past the
+       top: measured at top: -140px against a 420px viewport. It was there and
+       invisible. No amount of waiting would have shown it.
+
+   So it is pinned to the bottom of the viewport, over everything, and it stays
+   until it is dismissed or another action replaces it. Deliberately NOT a
+   snackbar with a timer: the register is a work surface and the sentence says
+   what happened to 200 rows, which is not a thing to read in three seconds.
+   It carries the link to the work queue because that is the next thing wanted.
+   --st-in-text, not --danger, is the default because success is the common
+   case; data-kind='error' swaps the left edge. */
+.notice-toast {
+  position: fixed;
+  left: 50%;
+  bottom: var(--sp-4);
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  width: min(640px, calc(100vw - 2 * var(--sp-4)));
+  padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4);
+  background: var(--surface-raised);
+  border: var(--bw-1) solid var(--border);
+  border-left: 4px solid var(--st-in-text);
+  border-radius: var(--r-2);
+  box-shadow: var(--sh-2);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text);
+}
+.notice-toast[data-kind='error'] { border-left-color: var(--danger); }
+.notice-toast-body { flex: 1 1 auto; min-width: 0; }
+.notice-toast-x {
+  flex: none;
+  width: 32px; height: 32px;
+  display: grid; place-items: center;
+  background: transparent;
+  border: var(--bw-1) solid transparent;
+  border-radius: var(--r-2);
+  color: var(--text-muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.notice-toast-x:hover { background: var(--surface-sunken); color: var(--text); }
+@media (max-width: 640px) {
+  .notice-toast { bottom: var(--sp-2); width: calc(100vw - 2 * var(--sp-2)); }
+}
+
 /* ---- the columns panel ---- */
 .cols-panel {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 20;

@@ -97,6 +97,36 @@ export type CachedAsset = {
   cachedAt: string;
 };
 
+/**
+ * A cached copy of the work queue, so "what am I doing next" survives a
+ * dead zone.
+ *
+ * Added 18 Dec 2026 with the auto-advance feature. The queue is what decides
+ * which asset the form opens on, so if it only existed on the server the feature
+ * would stop working in exactly the place it is needed — the basement, with no
+ * signal. Ch.16's "a reference cache of the day's assets" is the same idea
+ * applied to the same problem.
+ *
+ * Kept in its own table rather than bolted onto CachedAsset: a queue entry is a
+ * decision by the office with its own id and its own note, and an asset may be
+ * on the register without being on the queue.
+ */
+export type CachedQueueItem = {
+  /** exam_queue.id */
+  queueId: string;
+  assetId: string;
+  assetTag: string;
+  description: string;
+  customerId: string;
+  customerName: string;
+  status: string;
+  nextDueAt: string | null;
+  note: string | null;
+  /** the server said this was examined before today's date, when it was cached */
+  examinedToday: boolean;
+  cachedAt: string;
+};
+
 /** One row per sync attempt — Ch.16 "Observability". */
 export type SyncLogEntry = {
   id?: number;
@@ -111,6 +141,7 @@ class LolerOfflineDb extends Dexie {
   drafts!: Table<DraftInspection, string>;
   photos!: Table<QueuedPhoto, string>;
   assets!: Table<CachedAsset, string>;
+  queue!: Table<CachedQueueItem, string>;
   syncLog!: Table<SyncLogEntry, number>;
 
   constructor() {
@@ -121,6 +152,17 @@ class LolerOfflineDb extends Dexie {
       drafts: 'clientUuid, status, assetId, deviceUpdatedAt',
       photos: 'clientPhotoId, draftClientUuid, status',
       assets: 'id, assetTag, status',
+      syncLog: '++id, at, kind, clientUuid',
+    });
+
+    // v2 adds the work queue cache (18 Dec 2026, auto-advance). Additive: no
+    // existing table changes shape, so nothing has to be migrated and a device
+    // that never loads this version keeps working on v1 until it does.
+    this.version(2).stores({
+      drafts: 'clientUuid, status, assetId, deviceUpdatedAt',
+      photos: 'clientPhotoId, draftClientUuid, status',
+      assets: 'id, assetTag, status',
+      queue: 'queueId, assetId, customerName, assetTag',
       syncLog: '++id, at, kind, clientUuid',
     });
   }

@@ -7,9 +7,14 @@ import {
   type CachedAsset,
   type DraftInspection,
 } from '@/lib/offline/db.client';
-import { fetchAssetCache } from './sync-actions';
+import { fetchAssetCache, fetchWorkQueue, type QueuedAsset } from './sync-actions';
 import { processPhoto, humanBytes } from '@/lib/offline/photo.client';
 import { runSync, countPending, startSyncLoop } from '@/lib/offline/sync.client';
+import {
+  nextQueuedAsset,
+  outstandingCount,
+  positionInQueue,
+} from '@/lib/offline/queue-next';
 
 /**
  * The offline capture form.
@@ -73,6 +78,24 @@ export function ExamineClient({
   const [photoCount, setPhotoCount] = useState(0);
   const [lastPhotoInfo, setLastPhotoInfo] = useState<string | null>(null);
 
+  // ---- the work queue ----------------------------------------------------
+  // Ch.7's examiner is gloved, in a basement, with a list. The queue is that
+  // list. Held here so Save can move straight on to the next asset — asked for
+  // 18 Dec 2026: "when in a queue and an examiner starts testing as they
+  // proceed I want it to automatically start the next test."
+  const [queue, setQueue] = useState<QueuedAsset[]>([]);
+  /**
+   * Assets examined in this session, so the queue can skip them.
+   *
+   * A Set in state, not a ref: the progress line ("3 of 7 done") and the
+   * dropdown both have to re-render when it changes. Seeded on boot from the
+   * rows the server says were examined earlier today, so a reload in the middle
+   * of a visit does not offer the same asset all over again.
+   */
+  const [done, setDone] = useState<Set<string>>(new Set());
+  /** Shown above the form for a few seconds after the queue moves on. */
+  const [advanceNote, setAdvanceNote] = useState<string | null>(null);
+
   const selectedAsset = useMemo(
     () => assets.find((a) => a.id === assetId) ?? null,
     [assets, assetId]
@@ -94,6 +117,11 @@ export function ExamineClient({
       const cached = await db.assets.toArray();
       if (!cancelled) setAssets(cached);
 
+      // The work queue: cached copy first, so the form can start the next asset
+      // with no signal. This is what `queueCache` is for — it is read again
+      // further down to choose the opening asset.
+      let queueCache: QueuedAsset[] = await db.queue.toArray();
+
       if (navigator.onLine) {
         try {
           const fresh = await fetchAssetCache();
@@ -106,8 +134,40 @@ export function ExamineClient({
           // no network, or the session expired: the cache is still usable
           if (!cancelled) setAssets(cached);
         }
-      }
 
+        // The work queue. Fetched alongside the register and for the same
+        // reason: it decides what the form does after Save, so it has to be
+        // here before the first Save. A failure is not an error the examiner
+        // should see — an empty queue simply means "pick the asset yourself",
+        // which is what this screen did before there was a queue.
+        try {
+          const q = await fetchWorkQueue();
+          queueCache = q;
+          await db.queue.clear();
+          await db.queue.bulkPut(
+            q.map((x) => ({ ...x, cachedAt: new Date().toISOString() }))
+          );
+          if (!cancelled) {
+            setQueue(q);
+            // Anything the server says was examined today is already done. The
+            // date is the server's, so two devices in a plant room agree.
+            setDone(new Set(q.filter((x) => x.examinedToday).map((x) => x.assetId)));
+          }
+        } catch {
+          if (!cancelled) {
+            // Offline fallback: the cache is the queue.
+            setQueue(queueCache);
+            setDone(
+              new Set(queueCache.filter((x) => x.examinedToday).map((x) => x.assetId))
+            );
+          }
+        }
+      } else if (!cancelled && queueCache.length > 0) {
+        setQueue(queueCache);
+        setDone(
+          new Set(queueCache.filter((x) => x.examinedToday).map((x) => x.assetId))
+        );
+      }
       // Restore a draft that was open when the app was last killed.
       const open = await db.drafts
         .where('status')
@@ -132,7 +192,27 @@ export function ExamineClient({
         // very first keystroke has somewhere to land
         setDraftUuid(newClientUuid());
         // arrived from "Examine this equipment now" — pre-pick the asset.
-        if (initialAssetId) setAssetId(initialAssetId);
+        if (initialAssetId) {
+          setAssetId(initialAssetId);
+        } else if (queueCache.length > 0) {
+          // THE QUEUE IS ALREADY OPEN. Nothing was being worked on, nothing was
+          // named in the URL, and there is a list of assets the office wants
+          // examined: start at the top of it rather than at an empty dropdown.
+          // This is the other half of "automatically start the next test" — the
+          // first one has to start itself too.
+          const doneNow = new Set(
+            queueCache.filter((x) => x.examinedToday).map((x) => x.assetId)
+          );
+          const first = nextQueuedAsset(queueCache, null, doneNow);
+          if (first) {
+            setAssetId(first.assetId);
+            autosave({
+              assetId: first.assetId,
+              assetTag: first.assetTag,
+              description: first.description,
+            });
+          }
+        }
       }
 
       const pending = await countPending();
@@ -280,14 +360,52 @@ export function ExamineClient({
       certificateState: existing?.certificateState ?? null,
     });
 
+    // ---- move on to the next one -----------------------------------------
+    // Asked for 18 Dec 2026: "when in a queue and an examiner starts testing as
+    // they proceed I want it to automatically start the next test."
+    //
+    // `next` is worked out from the asset just finished and the set that
+    // already includes it, so the answer can never be the asset still on screen.
+    // It is computed BEFORE the state is reset, and the finished asset is added
+    // to `done` in the same breath — a person who presses Save twice quickly
+    // must not have the second press wipe the fields of the asset that just
+    // opened.
+    const finished = assetId;
+    const doneNow = new Set(done);
+    doneNow.add(finished);
+    setDone(doneNow);
+    const next = nextQueuedAsset(queue, finished, doneNow);
+
     // A fresh draft id so the examiner can immediately start the next asset.
     setDraftUuid(newClientUuid());
-    setAssetId('');
     setResult('');
     setNotes('');
     setPhotoCount(0);
     setLastPhotoInfo(null);
     setSavedAt(null);
+
+    if (next) {
+      // Straight in. No dialog, no "continue" button: the queue is the plan and
+      // the next line of it is already the thing the examiner came out to do.
+      setAssetId(next.assetId);
+      setAdvanceNote(
+        `Saved. Next: ${next.assetTag} — ${next.description} (${next.customerName}).`
+      );
+      autosave({
+        assetId: next.assetId,
+        assetTag: next.assetTag,
+        description: next.description,
+      });
+    } else {
+      setAssetId('');
+      setAdvanceNote(
+        queue.length === 0
+          ? null
+          : outstandingCount(queue, doneNow) === 0
+            ? `Saved. That was the last one on the work queue — all ${queue.length} done.`
+            : 'Saved.'
+      );
+    }
 
     const pending = await countPending();
     setQueueDepth(pending.pendingDrafts + pending.pendingPhotos);
@@ -304,6 +422,47 @@ export function ExamineClient({
         </p>
       </div>
     );
+  }
+
+  const remaining = outstandingCount(queue, done);
+  const here = assetId ? positionInQueue(queue, assetId) : null;
+  const queuedIds = new Set(queue.map((q) => q.assetId));
+
+  /**
+   * Move to the next outstanding asset without saving.
+   *
+   * The other half of auto-advance. Somebody who opens an asset, finds the
+   * customer has taken it out of service, or is interrupted before recording a
+   * result, needs a way past it that is not "save a lie". This skips forward
+   * exactly like Save does but without marking anything done.
+   */
+  function skipToNext() {
+    const next = nextQueuedAsset(
+      queue,
+      assetId || null,
+      // The asset on screen is skipped but NOT marked done: "skip" means "not
+      // now", not "finished".
+      new Set([...done, ...(assetId ? [assetId] : [])])
+    );
+    if (!next) {
+      setAdvanceNote(
+        queue.length === 0
+          ? null
+          : `Nothing left on the work queue that is not already done — ${remaining} still outstanding.`
+      );
+      return;
+    }
+    setAssetId(next.assetId);
+    setResult('');
+    setNotes('');
+    setPhotoCount(0);
+    setLastPhotoInfo(null);
+    autosave({
+      assetId: next.assetId,
+      assetTag: next.assetTag,
+      description: next.description,
+    });
+    setAdvanceNote(`Skipped to ${next.assetTag} — ${next.description}.`);
   }
 
   return (
@@ -344,6 +503,97 @@ export function ExamineClient({
         ) : null}
       </section>
 
+      {/* ---- the work queue ------------------------------------------------
+          A designed strip, not a toast — the same rule Ch.7 sets for the upload
+          queue. It says three things and nothing else: how many are on the list,
+          how far through it this device is, and where the asset on screen sits.
+          The progress is the whole point of the feature: an examiner working a
+          morning's list wants to know whether they are nearly finished.
+
+          Nothing here is a button that removes an entry. Taking an asset off
+          the queue is an office decision made on the work queue page; this
+          screen only moves through the list. */}
+      {queue.length > 0 ? (
+        <section
+          className="card"
+          style={{
+            padding: '12px 16px',
+            marginBottom: 20,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span className="eyebrow" style={{ margin: 0 }}>
+            Work queue
+          </span>
+          <span style={{ fontSize: 13, fontWeight: 600 }}>
+            {remaining === 0
+              ? `All ${queue.length} done`
+              : `${queue.length - remaining} of ${queue.length} done`}
+          </span>
+          {here ? (
+            <span className="muted" style={{ fontSize: 12 }}>
+              on number {here.index} of {here.total}
+            </span>
+          ) : null}
+          <span style={{ flex: '1 1 auto' }} />
+          {remaining > 0 ? (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={skipToNext}
+              style={{ height: 36 }}
+              title="Move to the next asset on the work queue without recording a result"
+            >
+              {assetId ? 'Skip to next' : 'Start the queue'}
+            </button>
+          ) : null}
+          {/* 7 of 7: a bar, because "6 of 7" and "7 of 7" look alike at a glance */}
+          <div
+            aria-hidden="true"
+            style={{
+              width: '100%',
+              height: 4,
+              background: 'var(--surface-sunken)',
+              borderRadius: 999,
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                width: `${Math.round(((queue.length - remaining) / queue.length) * 100)}%`,
+                height: '100%',
+                background: 'var(--st-in-text)',
+                transition: 'width 240ms ease',
+              }}
+            />
+          </div>
+        </section>
+      ) : null}
+
+      {/* What Save just did. Deliberately in the flow and not a toast: the form
+          below it has just changed under the person's hands, and the sentence
+          is the only thing that says why. It stays until the next action
+          replaces it, because the next thing the examiner does may be several
+          minutes of work on the asset that just opened. */}
+      {advanceNote ? (
+        <div
+          className="card"
+          role="status"
+          aria-live="polite"
+          style={{
+            padding: '10px 14px',
+            marginBottom: 20,
+            borderLeft: '4px solid var(--st-in-text, #0a7a45)',
+            fontSize: 13,
+          }}
+        >
+          {advanceNote}
+        </div>
+      ) : null}
+
       {/* ---- sticky identity, Ch.7 "what must be visible at all times" ---- */}
       {selectedAsset && (
         <section
@@ -379,6 +629,9 @@ export function ExamineClient({
           {assets.map((a) => (
             <option key={a.id} value={a.id}>
               {a.assetTag} — {a.description} ({a.customerName})
+              {/* Marked so a person picking by hand can see what the office put
+                  on the list, and which of it is already finished today. */}
+              {queuedIds.has(a.id) ? (done.has(a.id) ? ' · queued, done' : ' · queued') : ''}
             </option>
           ))}
         </select>

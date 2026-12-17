@@ -315,34 +315,16 @@ export function RegisterTable({
         exportQuery={exportQuery}
       />
 
-      {notice?.error ? (
-        <div className="banner" role="alert" style={{ marginBottom: 12 }}>
-          {notice.error}
-        </div>
-      ) : null}
-      {notice?.ok ? (
-        <div
-          className="card"
-          role="status"
-          style={{
-            padding: '10px 14px',
-            marginBottom: 12,
-            borderLeft: '4px solid var(--st-in-text, #0a7a45)',
-          }}
-        >
-          {notice.ok}
-          {/* A plain link, not router.push: the queue page is a server
-              component and this makes the navigation a fresh request, so the
-              count on the other side cannot be a cached one. */}
-          {notice.ok.startsWith('Added ') ? (
-            <>
-              {' '}
-              <Link href="/app/work-queue" style={{ textDecoration: 'underline' }}>
-                See the work queue
-              </Link>
-            </>
-          ) : null}
-        </div>
+      {/* The outcome of a bulk action.
+
+          IN THE VIEWPORT, NOT IN THE FLOW — and that is the whole fix. It used
+          to be a card at the top of the content; the person who had just ticked
+          rows 150–151 had scrolled past it, so the sentence saying what happened
+          rendered above the top edge of the screen. Measured with a real browser
+          at a 420px viewport: top: -140px. The message was always written. It
+          was never readable. See .notice-toast in globals.css. */}
+      {notice?.ok || notice?.error ? (
+        <NoticeToast notice={notice} onDismiss={() => setNotice(null)} />
       ) : null}
 
       {selectedCount > 0 ? (
@@ -359,7 +341,12 @@ export function RegisterTable({
           onClear={clearSelection}
           onDone={(r) => {
             setNotice(r);
-            clearSelection();
+            // Only on success. A refusal ("that selection is 30,000 assets",
+            // "your role cannot change the customer") leaves the person needing
+            // to act on the same rows — narrow the filter, pick a different
+            // customer. Clearing the selection on a failure throws away the
+            // work that produced it and makes them hunt for the same 200 rows.
+            if (!r.error) clearSelection();
           }}
           onKeep={() => setNotice(null)}
         />
@@ -1136,26 +1123,92 @@ function BulkBar({
   );
 }
 
-function Result({ state }: { state: BulkResult }) {
-  if (state.error) {
-    return (
-      <div className="banner" role="alert" style={{ width: '100%' }}>
-        {state.error}
+/**
+ * The result of a bulk action, pinned to the bottom of the viewport.
+ *
+ * It stays until it is dismissed or replaced — there is no timer. A sentence
+ * that says what happened to two hundred statutory records is not a thing to
+ * read in three seconds, and the spec's own rule about the offline queue
+ * ("a designed screen, not a toast") applies with more force to the sentence
+ * that tells you whether the queue was written at all.
+ *
+ * role="status" on success and role="alert" on failure, so a screen reader
+ * hears the difference rather than hearing the same tone twice.
+ */
+function NoticeToast({
+  notice,
+  onDismiss,
+}: {
+  notice: { ok?: string; error?: string };
+  onDismiss: () => void;
+}) {
+  const failed = Boolean(notice.error);
+  const text = notice.error ?? notice.ok ?? '';
+  return (
+    <div
+      className="notice-toast"
+      role={failed ? 'alert' : 'status'}
+      aria-live={failed ? 'assertive' : 'polite'}
+      data-kind={failed ? 'error' : 'ok'}
+    >
+      <div className="notice-toast-body">
+        {text}
+        {/* A plain link, not router.push: the queue page is a server
+            component and this makes the navigation a fresh request, so the
+            count on the other side cannot be a cached one. */}
+        {!failed && text.startsWith('Added ') ? (
+          <>
+            {' '}
+            <Link href="/app/work-queue" style={{ textDecoration: 'underline' }}>
+              See the work queue
+            </Link>
+          </>
+        ) : null}
       </div>
-    );
-  }
-  if (state.ok) {
-    return <span className="bulk-ok">{state.ok}</span>;
-  }
-  return null;
+      <button
+        type="button"
+        className="notice-toast-x"
+        onClick={onDismiss}
+        aria-label="Dismiss this message"
+        title="Dismiss"
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Report an action's result to the page exactly once.
+ *
+ * WHY THIS IS NOT `if (state.ok || state.error) onDone(state)`.
+ *
+ * `onDone` is an inline arrow in the parent, so it is a NEW function on every
+ * render of the register. `[state, onDone]` therefore re-runs the effect on
+ * every render, and `onDone` calls setNotice() and usually clearSelection(),
+ * which assigns fresh Sets — a fresh identity every time, so a fresh render,
+ * so a fresh onDone. That is a render loop that stops only by accident: it
+ * happens to end here because clearing the selection unmounts the form. Leave
+ * it as it was and the same code is one small change away from pinning a core.
+ *
+ * The ref makes "have I already reported this exact result?" explicit. `state`
+ * is a new object per action reply, so identity is exactly the right test —
+ * two identical messages from two clicks are two different results and both
+ * must be reported.
+ */
+function useReportOnce(state: BulkResult, onDone: (r: BulkResult) => void) {
+  const reported = useRef<BulkResult | null>(null);
+  useEffect(() => {
+    if (state === reported.current) return;
+    if (!state.ok && !state.error) return;
+    reported.current = state;
+    onDone(state);
+  }, [state, onDone]);
 }
 
 function QueueForm({ onDone }: { onDone: (r: BulkResult) => void }) {
   const [state, action, pending] = useActionState(addToQueue, EMPTY);
-
-  useEffect(() => {
-    if (state.ok || state.error) onDone(state);
-  }, [state, onDone]);
+  useReportOnce(state, onDone);
 
   return (
     <>
@@ -1170,7 +1223,6 @@ function QueueForm({ onDone }: { onDone: (r: BulkResult) => void }) {
       <button className="btn btn-primary" formAction={action} disabled={pending}>
         {pending ? 'Adding…' : 'Add to queue'}
       </button>
-      <Result state={state} />
     </>
   );
 }
@@ -1185,10 +1237,7 @@ function CustomerForm({
   onCancel: () => void;
 }) {
   const [state, action, pending] = useActionState(setCustomer, EMPTY);
-
-  useEffect(() => {
-    if (state.ok || state.error) onDone(state);
-  }, [state, onDone]);
+  useReportOnce(state, onDone);
 
   return (
     <>
@@ -1206,7 +1255,6 @@ function CustomerForm({
       <button type="button" className="btn btn-secondary" onClick={onCancel}>
         Cancel
       </button>
-      <Result state={state} />
     </>
   );
 }
@@ -1221,10 +1269,7 @@ function SiteForm({
   onCancel: () => void;
 }) {
   const [state, action, pending] = useActionState(setSite, EMPTY);
-
-  useEffect(() => {
-    if (state.ok || state.error) onDone(state);
-  }, [state, onDone]);
+  useReportOnce(state, onDone);
 
   return (
     <>
@@ -1242,7 +1287,6 @@ function SiteForm({
       <button type="button" className="btn btn-secondary" onClick={onCancel}>
         Cancel
       </button>
-      <Result state={state} />
     </>
   );
 }
