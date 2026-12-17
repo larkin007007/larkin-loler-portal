@@ -5,7 +5,7 @@ import { useState } from 'react';
 /**
  * Temporary download page for the deployment SQL.
  *
- * The eighteen files live in the `loler` repo, not in this one, and they are meant
+ * The nineteen files live in the `loler` repo, not in this one, and they are meant
  * to be pasted into Supabase's SQL Editor one at a time. This page exists so
  * they can be reached without a git clone: numbered names, in run order, with
  * a one-click copy for each.
@@ -216,6 +216,17 @@ const FILES: SqlFile[] = [
     fails:
       'Needs step 2 done first (the users and web_sessions tables). Run it before using the Remove or Act as buttons on the Users screen — the app reads these columns.',
   },
+  {
+    n: 19,
+    file: '19-018-exam-work-queue.sql',
+    original: 'db/migrations/018-exam-work-queue.sql',
+    lines: 296,
+    title: '018 — Examination work queue',
+    what:
+      'The table behind the bulk "add to queue" action on the asset register. A list of equipment the office has decided needs examining — not to be confused with the examiner\'s offline upload queue, which lives on the device. Staff-only, one entry per asset, and a trigger refusing a queue row whose customer disagrees with the asset\'s.',
+    fails:
+      'Needs step 2 done first (organisations, customers, assets, users). Run it before using Add to queue on the register — the app reads this table.',
+  },
 ];
 
 const PASSWORD_STEP = `ALTER ROLE loler_connector PASSWORD '<paste-your-generated-hex-here>';`;
@@ -377,7 +388,7 @@ export default function SqlPage() {
       </section>
 
       <p style={{ opacity: 0.75, marginTop: 0 }}>
-        Eighteen files. Paste them into the Supabase SQL Editor{' '}
+        Nineteen files. Paste them into the Supabase SQL Editor{' '}
         <strong>one at a time, in this order</strong>. Each file is a separate
         query. Order matters: 002 alters tables that 2-schema creates, 007
         revokes Supabase&apos;s default grants and must run after it, and every
@@ -434,7 +445,7 @@ export default function SqlPage() {
         }}
       >
         <strong style={{ fontSize: 17 }}>
-          ✅ All 18 cards done — now prove it worked
+          ✅ All 19 cards done — now prove it worked
         </strong>
         <p style={{ margin: '10px 0' }}>
           Running the cards successfully means the SQL executed. It does not
@@ -613,7 +624,7 @@ export default function SqlPage() {
             fontWeight: 600,
           }}
         >
-          Download all 18 as a zip
+          Download all 19 as a zip
         </a>
         <span style={{ opacity: 0.7, fontSize: 14 }}>
           or copy each one below
