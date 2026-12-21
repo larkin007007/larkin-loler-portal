@@ -37,6 +37,18 @@ export default async function NewAssetPage() {
         programmed whenever you are ready.
       </p>
 
+      {/* The label is printed straight after the asset is saved, and both
+          destinations the form redirects to (the asset page for an
+          administrator, the capture screen for an examiner) now carry the quick
+          print button. So there is nothing to do here yet — but the size is
+          stated, because the person ordering labels needs to know. */}
+      <p className="muted" style={{ margin: '0 0 16px', fontSize: 12 }}>
+        When the asset is saved you are taken straight to it, with a{' '}
+        <strong>Print label</strong> button at the top — a 50 &times; 30 mm
+        landscape label carrying the QR code, the web link, the asset tag and the
+        description.
+      </p>
+
       <div className="card" style={{ padding: 20 }}>
         <CreateAssetForm customers={customers} sites={sites} />
       </div>

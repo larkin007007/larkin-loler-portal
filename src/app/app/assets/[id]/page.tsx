@@ -9,6 +9,7 @@ import { publicUrl, shortCode, qrDataUrl } from '@/lib/labels';
 import { statusLabel, isDoNotUse } from '@/lib/status';
 import { visibilityLabel, visibilityTitle } from '@/lib/visibility';
 import { RotateTokenButton, AddPhotoForm } from '../form';
+import { LabelPrintButton } from '@/components/LabelPrint';
 
 type Asset = {
   id: string;
@@ -254,6 +255,35 @@ export default async function AssetPage({
         </p>
       )}
 
+      {/* THE QUICK PRINT. Asked for 18 Dec 2026: "quick print function for each
+          ... on the add asset page and inspecting asset page as well so when
+          adding/inspecting assets can be printed quickly."
+
+          It sits here, above the fold and above everything else on the page,
+          because the moment an examiner is standing at a machine with a label
+          gun in the other hand is the moment it is needed. Printing a 50 × 30 mm
+          label should not be four screens away on a sheet of 200. */}
+      <div
+        className="card"
+        style={{
+          padding: '12px 16px',
+          marginBottom: 20,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 12,
+          flexWrap: 'wrap',
+        }}
+      >
+        <span className="eyebrow" style={{ margin: 0 }}>
+          Label
+        </span>
+        <span className="muted" style={{ fontSize: 12 }}>
+          50 &times; 30 mm, landscape
+        </span>
+        <span style={{ flex: '1 1 auto' }} />
+        <LabelPrintButton assetId={asset.id} assetTag={asset.asset_tag} />
+      </div>
+
       {/* --- identity ------------------------------------------------------ */}
       <div className="card" style={{ padding: 20, marginBottom: 16 }}>
         <h2 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 14px' }}>Identity</h2>
@@ -339,7 +369,7 @@ export default async function AssetPage({
                     className="btn btn-secondary"
                     style={{ height: 30, fontSize: 12, display: 'inline-flex', alignItems: 'center' }}
                   >
-                    Print label
+                    Show label here
                   </Link>
                   <RotateTokenButton id={asset.id} />
                 </div>

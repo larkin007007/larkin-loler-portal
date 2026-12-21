@@ -8,6 +8,7 @@ import {
   type DraftInspection,
 } from '@/lib/offline/db.client';
 import { fetchAssetCache, fetchWorkQueue, type QueuedAsset } from './sync-actions';
+import { LabelPrintButton } from '@/components/LabelPrint';
 import { processPhoto, humanBytes } from '@/lib/offline/photo.client';
 import { runSync, countPending, startSyncLoop } from '@/lib/offline/sync.client';
 import {
@@ -607,11 +608,23 @@ export function ExamineClient({
           }}
         >
           <div className="eyebrow">Examining</div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 4, flexWrap: 'wrap' }}>
             <span className="mono" style={{ fontWeight: 700, fontSize: 16 }}>
               {selectedAsset.assetTag}
             </span>
             <span style={{ fontSize: 14 }}>{selectedAsset.description}</span>
+          </div>
+          {/* Print the label for the asset in your hand. Asked for 18 Dec 2026:
+              "when adding/inspecting asset page as well so when adding/inspecting
+              assets can be printed quickly." An examiner who has just examined a
+              machine is standing in front of it with the label gun — this is the
+              moment the sticker goes on. */}
+          <div style={{ marginTop: 10 }}>
+            <LabelPrintButton
+              assetId={selectedAsset.id}
+              assetTag={selectedAsset.assetTag}
+              label="Print label"
+            />
           </div>
         </section>
       )}

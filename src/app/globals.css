@@ -600,6 +600,37 @@ th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--text); }
   .notice-toast { bottom: var(--sp-2); width: calc(100vw - 2 * var(--sp-2)); }
 }
 
+/* ==========================================================================
+   THE 50 × 30 mm LABEL ON SCREEN — added 18 Dec 2026.
+
+   `.label-preview` holds the label SVG that the printer also receives. The SVG
+   carries its own true size (`width="50mm" height="30mm"`), which is exactly
+   what must go to the PM220 — so the preview must not change it. Instead the
+   SVG is allowed to FILL the preview box and the box is allowed to be wider
+   than 50 mm.
+
+   `width: 100%; height: auto` on the child overrides the mm attributes for
+   SCREEN rendering only. It is a CSS rule in the page's stylesheet; it is not
+   in the SVG, so the file on disk, the download and the popup print window all
+   still measure 50 × 30 mm. That distinction is the whole point: an SVG sized
+   in mm prints at its stated size, and CSS never reaches the printer.
+   ========================================================================== */
+
+.label-preview {
+  width: 100%;
+  background: #ffffff;
+  border: var(--bw-1) solid var(--border);
+  border-radius: var(--r-2);
+  padding: 6px;
+  box-sizing: border-box;
+}
+.label-preview > svg {
+  display: block;
+  width: 100% !important;
+  height: auto !important;
+  max-width: 100%;
+}
+
 /* ---- the columns panel ---- */
 .cols-panel {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 20;
