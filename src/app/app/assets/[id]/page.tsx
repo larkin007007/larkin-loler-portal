@@ -8,7 +8,7 @@ import { staffNav } from '@/lib/nav';
 import { publicUrl, shortCode, qrDataUrl } from '@/lib/labels';
 import { statusLabel, isDoNotUse } from '@/lib/status';
 import { visibilityLabel, visibilityTitle } from '@/lib/visibility';
-import { RotateTokenButton, AddPhotoForm } from '../form';
+import { RotateTokenButton, AddPhotoForm, EditAssetForm } from '../form';
 import { LabelPrintButton } from '@/components/LabelPrint';
 
 type Asset = {
@@ -19,12 +19,19 @@ type Asset = {
   category: string | null;
   equipment_class: string | null;
   swl_kg: number | null;
+  manufacturer: string | null;
+  year_of_manufacture: number | null;
+  details: string | null;
+  notes: string | null;
   status: string;
   public_token: string;
   last_examined_at: string | null;
   next_due_at: string | null;
   customer_name: string;
+  customer_address: string | null;
+  site_id: string | null;
   site_name: string | null;
+  site_address: string | null;
 };
 
 type Inspection = {
@@ -60,9 +67,12 @@ export default async function AssetPage({
     const a = await c.query(
       `SELECT a.id, a.asset_tag, a.serial_number, a.description, a.category,
               a.equipment_class, a.swl_kg, a.status, a.public_token,
+              a.manufacturer, a.year_of_manufacture, a.details, a.notes,
+              a.site_id,
               to_char(a.last_examined_at,'DD Mon YYYY') AS last_examined_at,
               to_char(a.next_due_at,'DD Mon YYYY')       AS next_due_at,
-              cu.name AS customer_name, s.name AS site_name
+              cu.name AS customer_name, cu.address AS customer_address,
+              s.name AS site_name, s.address AS site_address
          FROM assets a
          JOIN customers cu ON cu.id = a.customer_id
          LEFT JOIN sites s ON s.id = a.site_id
@@ -98,6 +108,18 @@ export default async function AssetPage({
       [id]
     );
 
+    // The dropdown in the edit form. Sites belong to a customer, not to the
+    // asset, so this asks for the sites of the customer this asset belongs to
+    // — the asset's own customer_id, read from the row, never from a form.
+    const st = await c.query(
+      `SELECT s.id, s.name
+         FROM sites s
+        WHERE s.customer_id = (SELECT customer_id FROM assets WHERE id = $1)
+          AND s.deleted_at IS NULL
+        ORDER BY s.name`,
+      [id]
+    );
+
     // Whether there is a photograph to draw. The picture itself comes from
     // /api/assets/{id}/photo — one thumbnail, cached, rather than object keys
     // carried around in the page payload.
@@ -113,6 +135,7 @@ export default async function AssetPage({
 
     return {
       asset: a.rows[0] as Asset,
+      sites: st.rows as { id: string; name: string }[],
       inspections: i.rows as (Inspection & { has_cert: boolean })[],
       hasPhoto: (p.rows[0] as { has_photo: boolean } | undefined)?.has_photo ?? false,
       docs: d.rows as {
@@ -129,7 +152,7 @@ export default async function AssetPage({
   });
 
   if (!data) notFound();
-  const { asset, inspections, docs, hasPhoto } = data;
+  const { asset, sites, inspections, docs, hasPhoto } = data;
 
   const base = await origin();
   const link = publicUrl(base, asset.public_token);
@@ -284,9 +307,54 @@ export default async function AssetPage({
         <LabelPrintButton assetId={asset.id} assetTag={asset.asset_tag} />
       </div>
 
-      {/* --- identity ------------------------------------------------------ */}
+      {/* --- identity ------------------------------------------------------
+          THE FIELD LIST IS LARKIN'S OWN, 21 Dec 2026:
+
+            "Customer, Customer Full Address, Manufacturer, Asset tag,
+             Description, Site, Serial number, Category, Equipment class,
+             SWL (kg), YOM, details, Notes, Last examined, Next due"
+
+          In that order, because that is the order on the paper record the
+          person reading it is working down. Every one of the fifteen is here;
+          the headings are grouped because Customer and Customer Full Address
+          belong together and the two dates belong together, but nothing has
+          been dropped and nothing has been reordered. */}
       <div className="card" style={{ padding: 20, marginBottom: 16 }}>
-        <h2 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 14px' }}>Identity</h2>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+            margin: '0 0 14px',
+          }}
+        >
+          <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Identity</h2>
+          {/* Administrator only, because UPDATE on assets is administrator-only
+              at the row level too. An examiner who wants a detail changed still
+              has the supervisor to ask; they cannot quietly rewrite the register
+              from the field. */}
+          {admin && (
+            <EditAssetForm
+              asset={{
+                id: asset.id,
+                asset_tag: asset.asset_tag,
+                description: asset.description,
+                serial_number: asset.serial_number,
+                manufacturer: asset.manufacturer,
+                category: asset.category,
+                equipment_class: asset.equipment_class,
+                swl_kg: asset.swl_kg,
+                year_of_manufacture: asset.year_of_manufacture,
+                details: asset.details,
+                notes: asset.notes,
+                site_id: asset.site_id,
+              }}
+              sites={sites}
+            />
+          )}
+        </div>
         <dl
           style={{
             display: 'grid',
@@ -295,19 +363,42 @@ export default async function AssetPage({
             margin: 0,
           }}
         >
-          {[
-            ['Serial number', asset.serial_number ?? '—'],
-            ['Category', asset.category ?? '—'],
-            ['Equipment class', asset.equipment_class ?? '—'],
-            ['Safe working load', asset.swl_kg ? `${asset.swl_kg} kg` : '—'],
-            ['Last examined', asset.last_examined_at ?? 'never'],
-            ['Next due', asset.next_due_at ?? '—'],
-          ].map(([k, v]) => (
-            <div key={k}>
+          {(
+            [
+              ['Customer', asset.customer_name],
+              ['Customer full address', asset.customer_address || '—', true],
+              ['Manufacturer', asset.manufacturer || '—'],
+              ['Asset tag', asset.asset_tag],
+              ['Description', asset.description],
+              ['Site', asset.site_name || '—'],
+              ['Site address', asset.site_address || '—', true],
+              ['Serial number', asset.serial_number || '—'],
+              ['Category', asset.category || '—'],
+              ['Equipment class', asset.equipment_class || '—'],
+              ['SWL (kg)', asset.swl_kg ? `${asset.swl_kg}` : '—'],
+              ['YOM', asset.year_of_manufacture ? String(asset.year_of_manufacture) : '—'],
+              ['Details', asset.details || '—', true],
+              ['Notes', asset.notes || '—', true],
+              ['Last examined', asset.last_examined_at ?? 'never'],
+              ['Next due', asset.next_due_at ?? '—'],
+            ] as [string, string, boolean?][]
+          ).map(([k, v, wide]) => (
+            <div key={k} style={wide ? { gridColumn: '1 / -1' } : undefined}>
               <dt className="muted" style={{ fontSize: 11, marginBottom: 3 }}>
                 {k}
               </dt>
-              <dd style={{ margin: 0, fontWeight: 600 }}>{v}</dd>
+              {/* pre-wrap so a three-line address or a long "details" block
+                  keeps the shape it was typed in rather than collapsing to one
+                  run-on line. */}
+              <dd
+                style={{
+                  margin: 0,
+                  fontWeight: 600,
+                  whiteSpace: wide ? 'pre-wrap' : undefined,
+                }}
+              >
+                {v}
+              </dd>
             </div>
           ))}
         </dl>

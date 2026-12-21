@@ -1,7 +1,13 @@
 'use client';
 
 import { useActionState, useState, useTransition } from 'react';
-import { createAsset, rotatePublicToken, uploadAssetPhoto, type AssetState } from './actions';
+import {
+  createAsset,
+  rotatePublicToken,
+  updateAsset,
+  uploadAssetPhoto,
+  type AssetState,
+} from './actions';
 import { PhotoPicker } from './photo-picker';
 
 const EMPTY: AssetState = {};
@@ -155,6 +161,25 @@ export function CreateAssetForm({
           />
         </div>
 
+        {/* THE ORDER IS LARKIN'S OWN LIST (21 Dec 2026): "Customer, Customer
+            Full Address, Manufacturer, Asset tag, Description, Site, Serial
+            number, Category, Equipment class, SWL (kg), YOM, details, Notes,
+            Last examined, Next due". A form laid out in a different order from
+            the one the person reading a paper record is working down is a form
+            that gets filled in wrong. Customer full address is on the customer
+            record; last examined and next due are set by the examination and
+            shown on the asset page, not typed here. */}
+
+        <div className="field">
+          <label htmlFor="a-manufacturer">Manufacturer (optional)</label>
+          <input
+            id="a-manufacturer"
+            name="manufacturer"
+            disabled={busy}
+            placeholder="e.g. Linde"
+          />
+        </div>
+
         <div className="field">
           <label htmlFor="a-serial">Serial number (optional)</label>
           <input id="a-serial" name="serialNumber" disabled={busy} />
@@ -190,6 +215,49 @@ export function CreateAssetForm({
             disabled={busy}
           />
         </div>
+
+        <div className="field">
+          <label htmlFor="a-yom">Year of manufacture (optional)</label>
+          <input
+            id="a-yom"
+            name="yearOfManufacture"
+            type="number"
+            min={1900}
+            max={2100}
+            disabled={busy}
+            placeholder="e.g. 2019"
+          />
+        </div>
+      </div>
+
+      {/* `details` and `notes` are long text, so they run full width under the
+          grid rather than sitting in a 200px column. details is what the
+          customer's report prints in the "Description and Identification of the
+          equipment" box; notes is internal and never printed. */}
+      <div className="field" style={{ marginTop: 14 }}>
+        <label htmlFor="a-details">Details (optional)</label>
+        <textarea
+          id="a-details"
+          name="details"
+          rows={2}
+          disabled={busy}
+          placeholder="e.g. Lifting Clutch, 2500kg, asset serial C21C116"
+        />
+        <span className="muted" style={{ fontSize: 11 }}>
+          Printed on the report of thorough examination under &ldquo;Description
+          and Identification of the equipment&rdquo;.
+        </span>
+      </div>
+
+      <div className="field" style={{ marginTop: 14 }}>
+        <label htmlFor="a-notes">Notes (optional)</label>
+        <textarea
+          id="a-notes"
+          name="notes"
+          rows={2}
+          disabled={busy}
+          placeholder="Internal notes — never printed on a certificate"
+        />
       </div>
 
       <div style={{ marginTop: 14, maxWidth: 520 }}>
@@ -332,6 +400,229 @@ export function RotateTokenButton({ id }: { id: string }) {
       >
         {pending ? '…' : 'Issue a new link'}
       </button>
+      <Message state={state} />
+    </form>
+  );
+}
+
+
+/**
+ * Edit an existing asset's details — administrator only, and only the fields
+ * that are facts about the equipment.
+ *
+ * Asked for by Larkin, 21 Dec 2026 with the fifteen-field list. The register
+ * already had assets on it created before manufacturer, YOM, details and notes
+ * existed; without this form those columns could never be filled in except from
+ * a database console.
+ *
+ * NOT ON THIS FORM, ON PURPOSE:
+ *
+ *   last examined / next due   derived by the examination when it is approved
+ *   customer                   moving an asset between customers would rewrite
+ *                              history — that is a different operation
+ *   status                     derived
+ *
+ * Everything here is a fact about the machine that a person can read off its
+ * data plate.
+ */
+export function EditAssetForm({
+  asset,
+  sites,
+}: {
+  asset: {
+    id: string;
+    asset_tag: string;
+    description: string;
+    serial_number: string | null;
+    manufacturer: string | null;
+    category: string | null;
+    equipment_class: string | null;
+    swl_kg: number | null;
+    year_of_manufacture: number | null;
+    details: string | null;
+    notes: string | null;
+    site_id: string | null;
+  };
+  sites: { id: string; name: string }[];
+}) {
+  const [state, action, pending] = useActionState<AssetState, FormData>(
+    updateAsset,
+    EMPTY
+  );
+  const [open, setOpen] = useState(false);
+
+  if (!open) {
+    return (
+      <div>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          style={{ height: 30, fontSize: 12 }}
+          onClick={() => setOpen(true)}
+        >
+          Edit details
+        </button>
+        {state.ok && (
+          <span
+            role="status"
+            style={{ marginLeft: 10, fontSize: 12, color: 'var(--st-intest-text)' }}
+          >
+            {state.ok}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <form action={action} style={{ marginTop: 4 }}>
+      <input type="hidden" name="id" value={asset.id} />
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+          gap: 14,
+        }}
+      >
+        <div className="field">
+          <label htmlFor="e-tag">Asset tag</label>
+          <input
+            id="e-tag"
+            name="assetTag"
+            required
+            maxLength={64}
+            defaultValue={asset.asset_tag}
+            disabled={pending}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="e-desc">Description</label>
+          <input
+            id="e-desc"
+            name="description"
+            required
+            defaultValue={asset.description}
+            disabled={pending}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="e-site">Site</label>
+          <select
+            id="e-site"
+            name="siteId"
+            defaultValue={asset.site_id ?? ''}
+            disabled={pending}
+          >
+            <option value="">— none —</option>
+            {sites.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="e-make">Manufacturer</label>
+          <input
+            id="e-make"
+            name="manufacturer"
+            defaultValue={asset.manufacturer ?? ''}
+            disabled={pending}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="e-serial">Serial number</label>
+          <input
+            id="e-serial"
+            name="serialNumber"
+            defaultValue={asset.serial_number ?? ''}
+            disabled={pending}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="e-cat">Category</label>
+          <input
+            id="e-cat"
+            name="category"
+            defaultValue={asset.category ?? ''}
+            disabled={pending}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="e-class">Equipment class</label>
+          <input
+            id="e-class"
+            name="equipmentClass"
+            defaultValue={asset.equipment_class ?? ''}
+            disabled={pending}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="e-swl">SWL (kg)</label>
+          <input
+            id="e-swl"
+            name="swlKg"
+            type="number"
+            min={1}
+            defaultValue={asset.swl_kg ?? ''}
+            disabled={pending}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="e-yom">YOM</label>
+          <input
+            id="e-yom"
+            name="yearOfManufacture"
+            type="number"
+            min={1900}
+            max={2100}
+            defaultValue={asset.year_of_manufacture ?? ''}
+            disabled={pending}
+          />
+        </div>
+      </div>
+
+      <div className="field" style={{ marginTop: 14 }}>
+        <label htmlFor="e-details">Details</label>
+        <textarea
+          id="e-details"
+          name="details"
+          rows={2}
+          defaultValue={asset.details ?? ''}
+          disabled={pending}
+        />
+        <span className="muted" style={{ fontSize: 11 }}>
+          Printed on the report of thorough examination.
+        </span>
+      </div>
+
+      <div className="field" style={{ marginTop: 14 }}>
+        <label htmlFor="e-notes">Notes</label>
+        <textarea
+          id="e-notes"
+          name="notes"
+          rows={2}
+          defaultValue={asset.notes ?? ''}
+          disabled={pending}
+        />
+        <span className="muted" style={{ fontSize: 11 }}>
+          Internal — never printed on a certificate.
+        </span>
+      </div>
+
+      <div style={{ display: 'flex', gap: 10, marginTop: 14 }}>
+        <button className="btn btn-primary" disabled={pending}>
+          {pending ? 'Saving…' : 'Save details'}
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={pending}
+          onClick={() => setOpen(false)}
+        >
+          Cancel
+        </button>
+      </div>
       <Message state={state} />
     </form>
   );

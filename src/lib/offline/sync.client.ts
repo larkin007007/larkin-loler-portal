@@ -125,6 +125,7 @@ export async function runSync(): Promise<SyncProgress> {
         clientUuid: d.clientUuid,
         assetId: d.assetId,
         examinationType: d.examinationType,
+        intervalMonths: d.intervalMonths ?? null,
         result: d.result,
         examinedAt: d.examinedAt,
         nextDueAt: d.nextDueAt,

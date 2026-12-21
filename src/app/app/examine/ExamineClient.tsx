@@ -7,7 +7,7 @@ import {
   type CachedAsset,
   type DraftInspection,
 } from '@/lib/offline/db.client';
-import { fetchAssetCache, fetchWorkQueue, type QueuedAsset } from './sync-actions';
+import { fetchAssetCache, fetchExamTypes, fetchWorkQueue, type QueuedAsset } from './sync-actions';
 import { LabelPrintButton } from '@/components/LabelPrint';
 import { processPhoto, humanBytes } from '@/lib/offline/photo.client';
 import { runSync, countPending, startSyncLoop } from '@/lib/offline/sync.client';
@@ -16,6 +16,11 @@ import {
   outstandingCount,
   positionInQueue,
 } from '@/lib/offline/queue-next';
+import {
+  FALLBACK_EXAM_TYPES,
+  nextDueFor,
+  type ExamType,
+} from '@/lib/exam-types';
 
 /**
  * The offline capture form.
@@ -45,12 +50,18 @@ import {
 
 type FieldValue = string;
 
-const EXAM_TYPES = [
-  'Thorough examination (6 month)',
-  'Thorough examination (12 month)',
-  'Thorough examination (24 month)',
-  'In-service inspection',
-];
+/**
+ * The examination types are NOT a constant any more.
+ *
+ * They were four strings here until 21 Dec 2026, when Larkin asked for
+ * "ability change test types i.e. add remove change. New screen for this area".
+ * The list is now a table (migration 020), edited at /app/examination-types,
+ * and fetched with the register so the form works offline.
+ *
+ * FALLBACK_EXAM_TYPES (lib/exam-types.ts) is the same three rows migration 020
+ * seeds, kept in code so the form still works if the migration has not been
+ * applied yet or the first fetch fails on a bad connection.
+ */
 
 export function ExamineClient({
   initialAssetId,
@@ -71,7 +82,10 @@ export function ExamineClient({
 
   const [draftUuid, setDraftUuid] = useState<string | null>(null);
   const [assetId, setAssetId] = useState('');
-  const [examinationType, setExaminationType] = useState(EXAM_TYPES[1]);
+  // The list of examinations this organisation offers, cached in IndexedDB.
+  const [examTypes, setExamTypes] = useState<ExamType[]>(FALLBACK_EXAM_TYPES);
+  // What is selected: the CODE, so renaming a type does not detach a draft.
+  const [examinationType, setExaminationType] = useState(FALLBACK_EXAM_TYPES[1].code);
   const [result, setResult] = useState<'' | 'pass' | 'pass_defects' | 'fail'>('');
   const [notes, setNotes] = useState<FieldValue>('');
   const [savedAt, setSavedAt] = useState<string | null>(null);
@@ -102,6 +116,22 @@ export function ExamineClient({
     [assets, assetId]
   );
 
+  /**
+   * The examination type currently chosen, looked up in the list.
+   *
+   * Null when the stored value is not on the list — an imported inspection, or a
+   * draft written before the types were configurable. The form then shows the
+   * stored phrase unchanged (see the extra <option> in the dropdown) and the
+   * next due date falls back to the short placeholder rather than crashing.
+   */
+  const selectedType = useMemo(
+    () =>
+      examTypes.find((t) => t.code === examinationType) ??
+      examTypes.find((t) => t.label === examinationType) ??
+      null,
+    [examTypes, examinationType]
+  );
+
   const saveTimer = useRef<number | null>(null);
 
   // ---- boot: restore any in-progress draft, load the register from cache --
@@ -111,6 +141,41 @@ export function ExamineClient({
     async function boot() {
       const db = offlineDb();
       setOnline(navigator.onLine);
+
+      // ---- the examination types -------------------------------------------
+      // Read the cache first, then refresh. The list decides the next due date
+      // and the answers printed on the report, so it must be present before the
+      // first Save — and it must be present with no signal, which is why it is
+      // in IndexedDB and not only on the server.
+      const typeCache = await db.examTypes.toArray();
+      if (!cancelled && typeCache.length > 0) {
+        setExamTypes(
+          typeCache
+            .sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label))
+            .map((t) => ({
+              code: t.code,
+              label: t.label,
+              defaultIntervalMonths: t.defaultIntervalMonths,
+              sortOrder: t.sortOrder,
+              answers: t.answers,
+            }))
+        );
+      }
+      if (navigator.onLine) {
+        try {
+          const fresh = await fetchExamTypes();
+          if (fresh.length > 0) {
+            await db.examTypes.clear();
+            await db.examTypes.bulkPut(
+              fresh.map((t) => ({ ...t, cachedAt: new Date().toISOString() }))
+            );
+            if (!cancelled) setExamTypes(fresh as ExamType[]);
+          }
+        } catch {
+          // Migration 020 not applied, or no connection. The cache (or the
+          // compiled-in fallback) stands.
+        }
+      }
 
       // The register comes from IndexedDB FIRST. Ch.7: "First paint must not
       // depend on the network." If the cache is empty (a fresh install) we try
@@ -181,7 +246,7 @@ export function ExamineClient({
         )[0];
         setDraftUuid(d.clientUuid);
         setAssetId(d.assetId);
-        setExaminationType(d.examinationType || EXAM_TYPES[1]);
+        setExaminationType(d.examinationType || FALLBACK_EXAM_TYPES[1].code);
         setResult((d.result as typeof result) || '');
         setNotes(String(d.formData?.notes ?? ''));
         setSavedAt(d.deviceUpdatedAt);
@@ -338,8 +403,19 @@ export function ExamineClient({
 
     const db = offlineDb();
     const existing = await db.drafts.get(draftUuid);
-    const nextDue = new Date();
-    nextDue.setMonth(nextDue.getMonth() + 6);
+    // THE NEXT DUE DATE COMES FROM THE TYPE, NOT FROM A FIXED SIX MONTHS.
+    //
+    // Until 21 Dec 2026 this was `setMonth(+6)` for everything, so a 12-monthly
+    // thorough examination produced a certificate that expired in six months and
+    // the register then showed the machine as due a year early. The interval is
+    // a property of the examination type (migration 020) and the arithmetic is
+    // calendar months — the reference report goes 01/05/2025 -> 01/11/2025.
+    //
+    // An exceptional-circumstances examination sets no interval of its own, so
+    // nextDue stays 7 days out as a placeholder the office must correct — the
+    // certificate prints whatever is stored, and the register needs *a* date.
+    const nextDueDate = nextDueFor(new Date(), selectedType);
+    const nextDue = nextDueDate ?? new Date(Date.now() + 7 * 86_400_000);
 
     await db.drafts.put({
       clientUuid: draftUuid,
@@ -350,6 +426,10 @@ export function ExamineClient({
       result,
       examinedAt: now,
       nextDueAt: nextDue.toISOString().slice(0, 10),
+      // How the date was worked out, so a report printed later can say
+      // "within an interval of 6 months" truthfully even if the type's default
+      // has since been edited.
+      intervalMonths: selectedType?.defaultIntervalMonths ?? null,
       capturedAt: now,
       formData: { notes },
       deviceUpdatedAt: now,
@@ -667,11 +747,18 @@ export function ExamineClient({
           }}
           style={{ minHeight: 56 }}
         >
-          {EXAM_TYPES.map((t) => (
-            <option key={t} value={t}>
-              {t}
+          {examTypes.map((t) => (
+            <option key={t.code} value={t.code}>
+              {t.label}
+              {t.defaultIntervalMonths === null ? ' — no interval' : ` — next due in ${t.defaultIntervalMonths}m`}
             </option>
           ))}
+          {/* A draft restored from before a type was renamed still carries the
+              old phrase. Without this option the select would render empty and
+              the examiner would not know what was recorded. */}
+          {!selectedType && examinationType ? (
+            <option value={examinationType}>{examinationType}</option>
+          ) : null}
         </select>
       </div>
 

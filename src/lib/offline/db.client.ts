@@ -40,7 +40,18 @@ export type DraftInspection = {
   assetTag: string;
   description: string;
 
+  /** the examination's CODE (THOROUGH_6M), or a legacy label phrase */
   examinationType: string;
+  /**
+   * The interval this examination was captured against, in calendar months.
+   *
+   * Added 21 Dec 2026 with the configurable types. Stored on the draft so the
+   * record of how nextDueAt was worked out travels with the record — a report
+   * printed a year later must be able to say "within an interval of 6 months"
+   * truthfully even if an administrator has since changed the type's default.
+   * Null means the type sets no interval (exceptional circumstances).
+   */
+  intervalMonths?: number | null;
   result: 'pass' | 'pass_defects' | 'fail' | '';
 
   /** ISO timestamps. capturedAt is when the examiner finished, on the device. */
@@ -127,6 +138,32 @@ export type CachedQueueItem = {
   cachedAt: string;
 };
 
+/**
+ * A cached copy of the examination-type list.
+ *
+ * Added 21 Dec 2026 with the configurable types screen. The capture form is
+ * offline-first, and the type list decides two things the form cannot guess:
+ * the next due date (the interval in months) and the four answers printed on
+ * the report. A form that can open with no signal but cannot say when the next
+ * examination is due is not an offline form, so the list is cached here.
+ *
+ * `code` is the IndexedDB primary key because it is also the stable identifier
+ * that gets written on `inspections.examination_type`.
+ */
+export type CachedExamType = {
+  code: string;
+  label: string;
+  defaultIntervalMonths: number | null;
+  sortOrder: number;
+  answers: {
+    within_6_months: 'YES' | 'NO';
+    within_12_months: 'YES' | 'NO';
+    exam_scheme: 'YES' | 'NO';
+    exceptional_circumstances: 'YES' | 'NO';
+  };
+  cachedAt: string;
+};
+
 /** One row per sync attempt — Ch.16 "Observability". */
 export type SyncLogEntry = {
   id?: number;
@@ -142,6 +179,7 @@ class LolerOfflineDb extends Dexie {
   photos!: Table<QueuedPhoto, string>;
   assets!: Table<CachedAsset, string>;
   queue!: Table<CachedQueueItem, string>;
+  examTypes!: Table<CachedExamType, string>;
   syncLog!: Table<SyncLogEntry, number>;
 
   constructor() {
@@ -163,6 +201,17 @@ class LolerOfflineDb extends Dexie {
       photos: 'clientPhotoId, draftClientUuid, status',
       assets: 'id, assetTag, status',
       queue: 'queueId, assetId, customerName, assetTag',
+      syncLog: '++id, at, kind, clientUuid',
+    });
+
+    // v3 adds the examination-type cache (21 Dec 2026, configurable types).
+    // Additive again: no existing table changes shape.
+    this.version(3).stores({
+      drafts: 'clientUuid, status, assetId, deviceUpdatedAt',
+      photos: 'clientPhotoId, draftClientUuid, status',
+      assets: 'id, assetTag, status',
+      queue: 'queueId, assetId, customerName, assetTag',
+      examTypes: 'code, sortOrder',
       syncLog: '++id, at, kind, clientUuid',
     });
   }

@@ -3,11 +3,21 @@ import { requireStaff, tenantOf, isAdmin } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 import { staffNav } from '@/lib/nav';
 import { setPublicVisibility } from './actions';
-import { CreateCustomerForm, CreateSiteForm } from './forms';
+import { CreateCustomerForm, CreateSiteForm, EditCustomerForm, EditSiteForm } from './forms';
+
+type SiteRow = {
+  id: string;
+  customer_name: string;
+  name: string;
+  postcode: string | null;
+  address: string | null;
+};
 
 type Row = {
   id: string;
   name: string;
+  trading_name: string | null;
+  address: string | null;
   account_ref: string | null;
   public_visibility_override: string | null;
   effective_visibility: string;
@@ -23,9 +33,9 @@ export default async function CustomersPage() {
   const user = await requireStaff();
   const admin = isAdmin(user.role);
 
-  const rows = await withTenant(tenantOf(user), async (c) => {
+  const { rows, sites } = await withTenant(tenantOf(user), async (c) => {
     const { rows } = await c.query(
-      `SELECT cu.id, cu.name, cu.account_ref,
+      `SELECT cu.id, cu.name, cu.trading_name, cu.address, cu.account_ref,
               cu.public_visibility_override,
               coalesce(cu.public_visibility_override, o.public_visibility_default)
                 AS effective_visibility,
@@ -36,7 +46,16 @@ export default async function CustomersPage() {
          JOIN organisations o ON o.id = cu.organisation_id
         ORDER BY cu.name`
     );
-    return rows as Row[];
+    // The sites, with their own addresses, so the "Site address" printed on a
+    // certificate can be filled in for a site that was registered without one.
+    const st = await c.query(
+      `SELECT s.id, cu.name AS customer_name, s.name, s.postcode, s.address
+         FROM sites s
+         JOIN customers cu ON cu.id = s.customer_id
+        WHERE s.deleted_at IS NULL
+        ORDER BY cu.name, s.name`
+    );
+    return { rows: rows as Row[], sites: st.rows as SiteRow[] };
   });
 
   return (
@@ -70,6 +89,7 @@ export default async function CustomersPage() {
             <thead>
               <tr>
                 <th>Customer</th>
+                <th>Address</th>
                 <th>Ref</th>
                 <th>Sites</th>
                 <th>Assets</th>
@@ -82,7 +102,32 @@ export default async function CustomersPage() {
                 const on = r.effective_visibility === 'opt_in';
                 return (
                   <tr key={r.id}>
-                    <td style={{ fontWeight: 600 }}>{r.name}</td>
+                    <td style={{ fontWeight: 600 }}>
+                      {r.name}
+                      {admin && (
+                        <div style={{ marginTop: 6 }}>
+                          <EditCustomerForm
+                            customer={{
+                              id: r.id,
+                              name: r.name,
+                              trading_name: r.trading_name,
+                              account_ref: r.account_ref,
+                              address: r.address,
+                            }}
+                          />
+                        </div>
+                      )}
+                    </td>
+                    {/* The address that prints as "Name and Address of Employer"
+                        on the certificate. Shown here so it is obvious when it
+                        is missing — a dash on this screen is a dash on the
+                        statutory form. */}
+                    <td
+                      className="muted"
+                      style={{ fontSize: 11, whiteSpace: 'pre-wrap', maxWidth: 240 }}
+                    >
+                      {r.address || '—'}
+                    </td>
                     <td className="mono">{r.account_ref ?? '—'}</td>
                     <td className="num">{r.sites}</td>
                     <td className="num">{r.assets}</td>
@@ -132,6 +177,53 @@ export default async function CustomersPage() {
           </table>
         </div>
       )}
+
+      {sites.length > 0 ? (
+        <div className="card" style={{ padding: 20, marginTop: 20 }}>
+          <h2 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 6px' }}>Sites</h2>
+          <p className="muted" style={{ margin: '0 0 14px', fontSize: 12 }}>
+            A site address is what the certificate prints as the premises at
+            which the examination was made.
+          </p>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Customer</th>
+                <th>Site</th>
+                <th>Postcode</th>
+                <th>Site address</th>
+                {admin && <th />}
+              </tr>
+            </thead>
+            <tbody>
+              {sites.map((s) => (
+                <tr key={s.id}>
+                  <td className="muted" style={{ fontSize: 12 }}>
+                    {s.customer_name}
+                  </td>
+                  <td style={{ fontWeight: 600 }}>{s.name}</td>
+                  <td className="mono">{s.postcode ?? '—'}</td>
+                  <td className="muted" style={{ fontSize: 11, whiteSpace: 'pre-wrap' }}>
+                    {s.address || '—'}
+                  </td>
+                  {admin && (
+                    <td>
+                      <EditSiteForm
+                        site={{
+                          id: s.id,
+                          name: s.name,
+                          postcode: s.postcode,
+                          address: s.address,
+                        }}
+                      />
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
 
       {rows.length > 0 && admin ? (
         <div className="card" style={{ padding: 20, marginTop: 20 }}>

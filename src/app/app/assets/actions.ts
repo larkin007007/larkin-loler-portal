@@ -112,11 +112,29 @@ export async function createAsset(
   const category = String(formData.get('category') ?? '').trim();
   const equipmentClass = String(formData.get('equipmentClass') ?? '').trim();
   const swlRaw = String(formData.get('swlKg') ?? '').trim();
+  // Added 21 Dec 2026 — the asset detail list Larkin asked for, and the fields
+  // the customer's report of thorough examination prints.
+  const manufacturer = String(formData.get('manufacturer') ?? '').trim();
+  const yomRaw = String(formData.get('yearOfManufacture') ?? '').trim();
+  const details = String(formData.get('details') ?? '').trim();
+  const notes = String(formData.get('notes') ?? '').trim();
 
   if (!customerId) return { error: 'Choose the customer that owns this equipment.' };
   if (!assetTag) return { error: 'Enter the customer’s own asset tag.' };
   if (assetTag.length > 64) return { error: 'The asset tag is too long (64 characters maximum).' };
   if (!description) return { error: 'Enter a description of the equipment.' };
+
+  // Year of manufacture. A year, not a date: the report form asks for "Date of
+  // Manufacture" but every one in the wild is filled in with the year, and a
+  // date column would need a fabricated day and month that then gets printed.
+  let yearOfManufacture: number | null = null;
+  if (yomRaw) {
+    const n = Number(yomRaw);
+    if (!Number.isInteger(n) || n < 1900 || n > 2100) {
+      return { error: 'Year of manufacture must be a whole year between 1900 and 2100.' };
+    }
+    yearOfManufacture = n;
+  }
 
   let swlKg: number | null = null;
   if (swlRaw) {
@@ -167,8 +185,9 @@ export async function createAsset(
         const { rows } = await c.query(
           `INSERT INTO assets (organisation_id, customer_id, site_id, asset_tag,
                                serial_number, description, category, swl_kg,
-                               equipment_class, public_token)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                               equipment_class, public_token,
+                               manufacturer, year_of_manufacture, details, notes)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
            RETURNING id, public_token`,
           [
             user.organisationId,
@@ -181,6 +200,10 @@ export async function createAsset(
             swlKg,
             equipmentClass || null,
             newPublicToken(),
+            manufacturer || null,
+            yearOfManufacture,
+            details || null,
+            notes || null,
           ]
         );
         const row = rows[0] as { id: string; public_token: string };
@@ -344,4 +367,161 @@ export async function labelRows(ids: string[]): Promise<
     );
     return rows as { asset_tag: string; description: string; token: string }[];
   });
+}
+
+/**
+ * EDIT AN ASSET'S DETAILS.
+ *
+ * Asked for by Larkin, 21 Dec 2026, with the field list:
+ *
+ *   "Customer, Customer Full Address, Manufacturer, Asset tag, Description,
+ *    Site, Serial number, Category, Equipment class, SWL (kg), YOM, details,
+ *    Notes, Last examined, Next due"
+ *
+ * THE ADD FORM WAS NOT ENOUGH. There is already a register with assets on it,
+ * and every one of them was created before manufacturer, YOM, details and notes
+ * existed. Without an edit path those columns could only ever be filled in by a
+ * database console — which means in practice they would stay empty, and the
+ * certificate would print blank boxes for ever.
+ *
+ * WHAT IS NOT EDITABLE HERE
+ *
+ *   `last_examined_at`, `next_due_at` and `status` are not on this form. They
+ *   are derived: the examination writes them when it is approved (lib/issue.ts).
+ *   A hand-typed next-due date is a register that disagrees with its own
+ *   certificates, which is the exact failure lib/issue.ts was written to stop.
+ *
+ *   `organisation_id` is never taken from the form. The tenant comes from the
+ *   session, as everywhere else (Ch.13).
+ *
+ * WHO MAY DO IT
+ *
+ *   UPDATE on assets is administrator-only (migration 009; migration 014
+ *   widened INSERT only). The database policy is the control and this returns a
+ *   readable sentence instead of a stack trace.
+ */
+export async function updateAsset(
+  _prev: AssetState,
+  formData: FormData
+): Promise<AssetState> {
+  const id = String(formData.get('id') ?? '');
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return { error: 'Missing asset.' };
+
+  const assetTag = String(formData.get('assetTag') ?? '').trim();
+  const description = String(formData.get('description') ?? '').trim();
+  const serial = String(formData.get('serialNumber') ?? '').trim();
+  const manufacturer = String(formData.get('manufacturer') ?? '').trim();
+  const category = String(formData.get('category') ?? '').trim();
+  const equipmentClass = String(formData.get('equipmentClass') ?? '').trim();
+  const details = String(formData.get('details') ?? '').trim();
+  const notes = String(formData.get('notes') ?? '').trim();
+  const swlRaw = String(formData.get('swlKg') ?? '').trim();
+  const yomRaw = String(formData.get('yearOfManufacture') ?? '').trim();
+  const siteIdRaw = String(formData.get('siteId') ?? '');
+
+  if (!assetTag) return { error: 'Enter the customer’s own asset tag.' };
+  if (assetTag.length > 64) return { error: 'The asset tag is too long (64 characters maximum).' };
+  if (!description) return { error: 'Enter a description of the equipment.' };
+
+  let swlKg: number | null = null;
+  if (swlRaw) {
+    const n = Number(swlRaw);
+    if (!Number.isFinite(n) || n <= 0) {
+      return { error: 'Safe working load must be a positive number of kilograms.' };
+    }
+    swlKg = Math.round(n);
+  }
+
+  let yearOfManufacture: number | null = null;
+  if (yomRaw) {
+    const n = Number(yomRaw);
+    if (!Number.isInteger(n) || n < 1900 || n > 2100) {
+      return { error: 'Year of manufacture must be a whole year between 1900 and 2100.' };
+    }
+    yearOfManufacture = n;
+  }
+
+  const user = await requireStaff();
+
+  try {
+    await withTenant(tenantOf(user), async (c) => {
+      // The site, if given, must be one of THIS asset's customer's sites. Read
+      // the customer from the row rather than from the form: a tampered form
+      // could otherwise attach a site belonging to somebody else.
+      const existing = await c.query<{ customer_id: string }>(
+        `SELECT customer_id FROM assets WHERE id = $1 AND deleted_at IS NULL`,
+        [id]
+      );
+      if (existing.rows.length === 0) {
+        throw Object.assign(new Error('nf'), { code: 'NF' });
+      }
+      const customerId = existing.rows[0].customer_id;
+
+      let siteId: string | null = null;
+      if (siteIdRaw) {
+        const site = await c.query(
+          `SELECT id FROM sites WHERE id = $1 AND customer_id = $2`,
+          [siteIdRaw, customerId]
+        );
+        if (site.rows.length === 0) {
+          throw Object.assign(new Error('site'), { code: 'SITE' });
+        }
+        siteId = siteIdRaw;
+      }
+
+      await c.query(
+        `UPDATE assets
+            SET asset_tag = $2,
+                description = $3,
+                serial_number = $4,
+                manufacturer = $5,
+                category = $6,
+                equipment_class = $7,
+                swl_kg = $8,
+                year_of_manufacture = $9,
+                details = $10,
+                notes = $11,
+                site_id = $12,
+                updated_at = now()
+          WHERE id = $1`,
+        [
+          id,
+          assetTag,
+          description,
+          serial || null,
+          manufacturer || null,
+          category || null,
+          equipmentClass || null,
+          swlKg,
+          yearOfManufacture,
+          details || null,
+          notes || null,
+          siteId,
+        ]
+      );
+
+      await c.query(
+        `INSERT INTO audit_events (organisation_id, actor_user_id, action,
+                                   entity_type, entity_id, detail, outcome)
+         VALUES ($1, $2, 'asset.updated', 'asset', $3, $4, 'ok')`,
+        [user.organisationId, user.userId, id, `${assetTag} — ${description}`]
+      );
+    });
+  } catch (err) {
+    const e = err as { code?: string };
+    if (e.code === 'NF') return { error: 'That asset could not be found.' };
+    if (e.code === 'SITE') return { error: 'That site does not belong to this asset’s customer.' };
+    if (e.code === '23505') {
+      return { error: `Asset tag “${assetTag}” is already used for this customer.` };
+    }
+    if (e.code === '42501') {
+      return { error: 'Only an administrator can change an asset’s details.' };
+    }
+    return { error: 'The asset could not be saved.' };
+  }
+
+  revalidatePath(`/app/assets/${id}`);
+  revalidatePath('/app');
+  revalidatePath('/app/labels');
+  return { ok: 'Asset details saved.' };
 }

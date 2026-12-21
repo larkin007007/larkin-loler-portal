@@ -24,6 +24,11 @@ export function staffNav(user: SessionUser): { href: string; label: string }[] {
     // (migration 019). An examiner in front of a machine that is not on the
     // register needs to be able to put the customer it belongs to on it too.
     { href: '/app/customers', label: 'Customers' },
+    // The list of examinations the organisation performs. Asked for 21 Dec 2026
+    // ("need ability change test types i.e. add remove change. New screen for
+    // this area") — it drives the capture screen's dropdown and the answers
+    // printed on the report.
+    { href: '/app/examination-types', label: 'Examination types' },
     { href: '/app/import', label: 'Import' },
     ...(admin
       ? [

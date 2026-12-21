@@ -26,6 +26,8 @@ const InspectionPayload = z.object({
   clientUuid: z.string().uuid(),
   assetId: z.string().uuid(),
   examinationType: z.string().min(1).max(80),
+  /** calendar months this examination's interval is, as captured (null = none) */
+  intervalMonths: z.number().int().min(1).max(120).nullable().optional(),
   result: z.enum(['pass', 'pass_defects', 'fail']),
   examinedAt: z.string().min(10),
   nextDueAt: z.string().min(10),
@@ -84,9 +86,10 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
       const inserted = await c.query<{ id: string }>(
         `INSERT INTO inspections
             (organisation_id, customer_id, asset_id, examiner_id, examination_type,
-             examined_at, next_due_at, result, form_data, client_uuid, origin, captured_at)
+             examined_at, next_due_at, result, form_data, client_uuid, origin, captured_at,
+             interval_months)
          VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::date, $8, $9::jsonb, $10,
-                 'offline_queue', $11::timestamptz)
+                 'offline_queue', $11::timestamptz, $12)
          ON CONFLICT (organisation_id, client_uuid) WHERE client_uuid IS NOT NULL
          DO NOTHING
          RETURNING id`,
@@ -102,6 +105,7 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
           JSON.stringify(p.formData ?? {}),
           p.clientUuid,
           p.capturedAt ?? null,
+          p.intervalMonths ?? null,
         ]
       );
 
@@ -305,5 +309,75 @@ export async function fetchAssetCache(): Promise<
       nextDueAt: r.next_due_at,
       lastExaminedAt: r.last_examined_at,
     }));
+  });
+}
+
+/**
+ * THE EXAMINATION TYPES, AS THE CAPTURE SCREEN SEES THEM.
+ *
+ * Asked for by Larkin, 21 Dec 2026: "need ability change test types i.e. add
+ * remove change. New screen for this area."
+ *
+ * WHY THIS IS FETCHED WITH THE ASSET CACHE AND NOT READ ON THE SERVER
+ *
+ *   The capture form is a client component whose whole point is that it does not
+ *   need the network once loaded (Ch.7, Ch.16). The type list decides the next
+ *   due date and the four answers printed on the report, so it has to be in
+ *   IndexedDB alongside the register — a form that can open offline but cannot
+ *   say when the next examination is due is not an offline form.
+ *
+ * FALLBACK
+ *
+ *   If migration 020 has not been applied yet (an older deployment, or a tenant
+ *   mid-upgrade), the query fails. The caller falls back to the three seeded
+ *   types compiled into lib/exam-types.ts, so the form still works: this is a
+ *   list of names, and a missing migration must not stop an examination being
+ *   recorded.
+ */
+export async function fetchExamTypes(): Promise<
+  {
+    code: string;
+    label: string;
+    defaultIntervalMonths: number | null;
+    sortOrder: number;
+    answers: {
+      within_6_months: 'YES' | 'NO';
+      within_12_months: 'YES' | 'NO';
+      exam_scheme: 'YES' | 'NO';
+      exceptional_circumstances: 'YES' | 'NO';
+    };
+  }[]
+> {
+  const user = await requireStaff();
+
+  return withTenant(tenantOf(user), async (c) => {
+    const { rows } = await c.query<{
+      code: string;
+      label: string;
+      default_interval_months: number | null;
+      sort_order: number;
+      answers_json: Record<string, string> | null;
+    }>(
+      `SELECT code, label, default_interval_months, sort_order, answers_json
+         FROM examination_types_active
+        ORDER BY sort_order, label COLLATE "C"`
+    );
+
+    return rows.map((r) => {
+      const a = r.answers_json ?? {};
+      const yn = (v: unknown): 'YES' | 'NO' => (String(v).toUpperCase() === 'YES' ? 'YES' : 'NO');
+      return {
+        code: r.code,
+        label: r.label,
+        defaultIntervalMonths: r.default_interval_months,
+        sortOrder: r.sort_order,
+        answers: {
+          within_6_months: yn(a.within_6_months),
+          within_12_months: yn(a.within_12_months),
+          exam_scheme: yn(a.exam_scheme),
+          exceptional_circumstances: yn(a.exceptional_circumstances),
+        },
+      };
+    });
   });
 }
