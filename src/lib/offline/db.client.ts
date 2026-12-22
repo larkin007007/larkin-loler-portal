@@ -79,6 +79,20 @@ export type DraftInspection = {
   testsCarriedOut?: string | null;
 
   /**
+   * The ticks and comments against the machine-specific report's checklist,
+   * keyed by the form's own item reference:
+   *   { "5.1.4": { tick: "DEFECT", comment: "Bent, 8mm over 500mm" } }
+   * Only present for the four QC-LARK report types — the statutory LOLER form
+   * has no checklist. Written to inspections.report_checks at sync (migration
+   * 022). Held on the draft so a form captured in a basement keeps its answers.
+   */
+  reportChecks?: Record<string, { tick?: string; comment?: string }> | null;
+
+  /** The report's own free-text blocks: additional_information, forks
+   *  dimension/wear, other_tests. Written to inspections.report_fields. */
+  reportFields?: Record<string, string | null | undefined> | null;
+
+  /**
    * Ch.16 Conflict: "Last-write-wins is wrong for statutory records. Detect by
    * version plus updated_at, then present both versions to the examiner."
    */
@@ -132,6 +146,14 @@ export type CachedAsset = {
   customerAddress?: string | null;
   siteName?: string | null;
   siteAddress?: string | null;
+  /**
+   * The examination type this machine was last examined under, so the capture
+   * screen opens already on it (Larkin, 22 Dec 2026). A code or a label —
+   * whichever the last inspection recorded — so the screen matches on both.
+   * Absent for a machine never examined, and on any cache entry written before
+   * this existed; both mean "nothing to default to".
+   */
+  lastExaminationType?: string | null;
   cachedAt: string;
 };
 
@@ -188,6 +210,9 @@ export type CachedExamType = {
     exam_scheme: 'YES' | 'NO';
     exceptional_circumstances: 'YES' | 'NO';
   };
+  /** Which report layout this type prints. Absent on entries cached before
+   *  report types existed — treated as 'LOLER', the statutory form. */
+  reportType?: string | null;
   cachedAt: string;
 };
 

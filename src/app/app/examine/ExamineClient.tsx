@@ -446,6 +446,28 @@ export function ExamineClient({
     setPremisesDirty(false);
     setPremisesText('');
     const a = assets.find((x) => x.id === id);
+
+    /**
+     * Default the examination type to the one this machine was last examined
+     * under (Larkin, 22 Dec 2026).
+     *
+     * The cached value is whatever the last inspection recorded — a code when
+     * the capture screen sent one, a label when a type was picked before codes
+     * were stored — so both are matched here. Only set when the type is still
+     * in the list: a type since deleted must not silently select nothing and
+     * leave the form looking filled in.
+     */
+    const last = a?.lastExaminationType ?? null;
+    if (last) {
+      const match =
+        examTypes.find((t) => t.code === last) ??
+        examTypes.find((t) => t.label === last);
+      if (match) {
+        // A type carries its own interval, so the next-due date moves with it.
+        setExaminationType(match.code);
+      }
+    }
+
     autosave({
       assetId: id,
       assetTag: a?.assetTag ?? '',

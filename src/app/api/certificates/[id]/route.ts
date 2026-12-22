@@ -17,10 +17,23 @@ export const dynamic = 'force-dynamic';
  * exists (Ch.13).
  */
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+
+  /**
+   * `?inline=1` opens the PDF in the browser's own viewer instead of
+   * downloading it — that is the "view" link, and the browser's viewer is the
+   * "print" button too (printing a PDF from the browser prints the file the
+   * portal serves, not a re-render).
+   *
+   * The default stays `attachment`. A certificate is a statutory record: the
+   * download is the behaviour that has always existed and is what the register
+   * and the inspections list link to, so the inline form is opt-in and nothing
+   * that already depends on this endpoint changes.
+   */
+  const inline = new URL(req.url).searchParams.get('inline') === '1';
 
   const user = await getSession();
   if (!user) {
@@ -86,7 +99,7 @@ export async function GET(
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Length': String(body.length),
-      'Content-Disposition': `attachment; filename="${doc.filename.replace(/[^a-zA-Z0-9._-]/g, '_')}"`,
+      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${doc.filename.replace(/[^a-zA-Z0-9._-]/g, '_')}"`,
       'Cache-Control': 'private, no-store',
       'X-Content-Type-Options': 'nosniff',
     },

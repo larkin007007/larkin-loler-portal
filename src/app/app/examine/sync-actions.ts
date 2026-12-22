@@ -48,6 +48,23 @@ const InspectionPayload = z.object({
   reportAnswers: z.record(z.unknown()).nullable().optional(),
   /** "Particulars of any tests carried out as part of the examination." */
   testsCarriedOut: z.string().max(400).nullable().optional(),
+  /**
+   * Ticks and comments against the machine-specific report's checklist,
+   * keyed by the form's item reference (migration 022). Written to
+   * inspections.report_checks. Absent for LOLER (no checklist).
+   */
+  reportChecks: z
+    .record(
+      z.object({
+        tick: z.string().max(20).optional(),
+        comment: z.string().max(2000).optional(),
+      })
+    )
+    .nullable()
+    .optional(),
+  /** The report's own free-text blocks (additional_information, forks
+   *  dimension/wear, other_tests). Written to inspections.report_fields. */
+  reportFields: z.record(z.string().nullable()).nullable().optional(),
   /** what the device last saw, for conflict detection (Ch.16) */
   serverVersion: z.string().nullable().optional(),
 });
@@ -123,10 +140,11 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
             (organisation_id, customer_id, asset_id, examiner_id, examination_type,
              examined_at, next_due_at, result, form_data, client_uuid, origin, captured_at,
              interval_months, report_number,
-             premises_name, premises_address, report_answers, tests_carried_out)
+             premises_name, premises_address, report_answers, tests_carried_out,
+             report_checks, report_fields)
          VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::date, $8, $9::jsonb, $10,
                  'offline_queue', $11::timestamptz, $12, $13,
-                 $14, $15, $16::jsonb, $17)
+                 $14, $15, $16::jsonb, $17, $18::jsonb, $19::jsonb)
          ON CONFLICT (organisation_id, client_uuid) WHERE client_uuid IS NOT NULL
          DO NOTHING
          RETURNING id, report_number`,
@@ -148,6 +166,8 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
           p.premisesAddress?.trim() || null,
           p.reportAnswers ? JSON.stringify(p.reportAnswers) : null,
           p.testsCarriedOut?.trim() || null,
+          p.reportChecks ? JSON.stringify(p.reportChecks) : null,
+          p.reportFields ? JSON.stringify(p.reportFields) : null,
         ]
       );
 
@@ -379,6 +399,20 @@ export async function fetchAssetCache(): Promise<
     customerAddress: string | null;
     siteName: string | null;
     siteAddress: string | null;
+    /**
+     * The examination type this machine was last examined under, so the
+     * capture screen can open already on it (Larkin, 22 Dec 2026: "default to
+     * previous examination type for asset").
+     *
+     * Stored as the code when the last inspection's free-text type matches a
+     * live type's code, otherwise the raw text that was recorded — the capture
+     * screen compares against codes first and falls back to labels, so either
+     * way the right option is selected. Null for a machine never examined.
+     *
+     * Read with a scalar subquery: one asset has many inspections, and a join
+     * would fan the row out.
+     */
+    lastExaminationType: string | null;
   }[]
 > {
   const user = await requireStaff();
@@ -396,12 +430,22 @@ export async function fetchAssetCache(): Promise<
       customer_address: string | null;
       site_name: string | null;
       site_address: string | null;
+      last_examination_type: string | null;
     }>(
       `SELECT a.id, a.asset_tag, a.description, cu.name AS customer_name, a.status,
               to_char(a.next_due_at,'YYYY-MM-DD') AS next_due_at,
               to_char(a.last_examined_at,'YYYY-MM-DD') AS last_examined_at,
               a.customer_id, cu.address AS customer_address,
-              s.name AS site_name, s.address AS site_address
+              s.name AS site_name, s.address AS site_address,
+              /* The type of the most recent examination of this machine, so
+                 the capture screen opens on it. Ordered by examined_at, then
+                 created_at to break a tie on two examinations recorded in the
+                 same instant. */
+              (SELECT i.examination_type
+                 FROM inspections i
+                WHERE i.asset_id = a.id
+                ORDER BY i.examined_at DESC, i.created_at DESC
+                LIMIT 1) AS last_examination_type
          FROM assets a
          JOIN customers cu ON cu.id = a.customer_id
          LEFT JOIN sites s ON s.id = a.site_id
@@ -421,6 +465,7 @@ export async function fetchAssetCache(): Promise<
       customerAddress: r.customer_address,
       siteName: r.site_name,
       siteAddress: r.site_address,
+      lastExaminationType: r.last_examination_type,
     }));
   });
 }
@@ -459,6 +504,13 @@ export async function fetchExamTypes(): Promise<
       exam_scheme: 'YES' | 'NO';
       exceptional_circumstances: 'YES' | 'NO';
     };
+    /**
+     * Which report layout this type prints — 'LOLER' for the Sitecert
+     * statutory form, or one of the QC-LARK machine-specific forms. The
+     * capture screen needs it to know whether to show a checklist at all, and
+     * which one.
+     */
+    reportType: string;
   }[]
 > {
   const user = await requireStaff();
@@ -470,8 +522,10 @@ export async function fetchExamTypes(): Promise<
       default_interval_months: number | null;
       sort_order: number;
       answers_json: Record<string, string> | null;
+      report_type: string;
     }>(
-      `SELECT code, label, default_interval_months, sort_order, answers_json
+      `SELECT code, label, default_interval_months, sort_order, answers_json,
+              report_type
          FROM examination_types_active
         ORDER BY sort_order, label COLLATE "C"`
     );
@@ -484,6 +538,7 @@ export async function fetchExamTypes(): Promise<
         label: r.label,
         defaultIntervalMonths: r.default_interval_months,
         sortOrder: r.sort_order,
+        reportType: r.report_type,
         answers: {
           within_6_months: yn(a.within_6_months),
           within_12_months: yn(a.within_12_months),

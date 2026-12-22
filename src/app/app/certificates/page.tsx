@@ -322,13 +322,27 @@ export default async function CertificatesPage({
                     )}
                   </td>
                   <td>
-                    <a
-                      className="btn btn-secondary"
-                      style={{ height: 28, fontSize: 12, padding: '0 10px' }}
-                      href={`/api/certificates/${r.document_id}`}
-                    >
-                      PDF
-                    </a>
+                    <span style={{ display: 'inline-flex', gap: 6 }}>
+                      {/* View opens the PDF in the browser's viewer, where the
+                          Print button prints the served file rather than a
+                          re-render. The second link is the download. */}
+                      <a
+                        className="btn btn-secondary"
+                        style={{ height: 28, fontSize: 12, padding: '0 10px' }}
+                        href={`/api/certificates/${r.document_id}?inline=1`}
+                        target="_blank"
+                        rel="noopener"
+                      >
+                        View
+                      </a>
+                      <a
+                        className="btn btn-secondary"
+                        style={{ height: 28, fontSize: 12, padding: '0 10px' }}
+                        href={`/api/certificates/${r.document_id}`}
+                      >
+                        PDF
+                      </a>
+                    </span>
                   </td>
                 </tr>
               ))}

@@ -128,6 +128,14 @@ type InspectionRow = {
      "Name of person authenticating this report" is the approver. */
   approver_signature_key: string | null;
   approver_signature_mime: string | null;
+  /* --- report type and the ticks recorded during the examination (022) ---- */
+  /* Which layout this examination prints. Read off the examination type the
+     inspection quoted, so an office that renames a type does not orphan the
+     report it printed: matched on code OR label because
+     inspections.examination_type holds whichever the capture screen sent. */
+  report_type: string | null;
+  report_checks: Record<string, { tick?: string; comment?: string }> | null;
+  report_fields: Record<string, string | null | undefined> | null;
 };
 
 export async function issueCertificate(
@@ -159,6 +167,19 @@ export async function issueCertificate(
               i.form_data, i.examiner_id,
               i.report_number, i.interval_months, i.report_answers,
               i.tests_carried_out,
+              i.report_checks, i.report_fields,
+              /* Which report layout this examination prints. inspections.
+                 examination_type is free text holding whichever the capture
+                 screen sent — the code or the label — so both are matched. A
+                 scalar subquery, not a join: labels are not unique per
+                 organisation, and a join on one would silently duplicate this
+                 row and issue the certificate twice. */
+              (SELECT t.report_type FROM examination_types t
+                WHERE t.organisation_id = i.organisation_id
+                  AND (t.code = i.examination_type
+                       OR t.label = i.examination_type)
+                ORDER BY (t.code = i.examination_type) DESC
+                LIMIT 1) AS report_type,
               a.asset_tag, a.description AS asset_description,
               a.serial_number, a.swl_kg,
               a.manufacturer AS asset_manufacturer,
@@ -287,6 +308,13 @@ export async function issueCertificate(
           : null,
     reportNumber: info.report_number,
     intervalMonths: info.interval_months,
+    /* Which of the five layouts to print, and the answers recorded against
+       its checklist. Both null on every examination captured before migration
+       022 — reportType() then falls back to the statutory LOLER form, which is
+       what those examinations were held against anyway. */
+    reportTypeId: info.report_type,
+    reportFields: info.report_fields,
+    reportChecks: info.report_checks,
     reportAnswers: (info.report_answers ?? null) as
       | import('@/lib/certificate').ReportAnswers
       | null,

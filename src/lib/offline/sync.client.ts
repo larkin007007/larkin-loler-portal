@@ -135,6 +135,8 @@ export async function runSync(): Promise<SyncProgress> {
         premisesAddress: d.premisesAddress ?? null,
         reportAnswers: d.reportAnswers ?? null,
         testsCarriedOut: d.testsCarriedOut ?? null,
+        reportChecks: d.reportChecks ?? null,
+        reportFields: d.reportFields ?? null,
         serverVersion: d.serverVersion,
       });
 

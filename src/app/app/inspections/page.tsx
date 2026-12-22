@@ -277,13 +277,26 @@ export default async function InspectionsPage({ searchParams }: Props) {
                     </td>
                     <td>
                       {r.certificate_document_id ? (
-                        <a
-                          className="btn btn-secondary"
-                          style={{ height: 28, fontSize: 12, padding: '0 10px' }}
-                          href={`/api/certificates/${r.certificate_document_id}`}
-                        >
-                          Download PDF
-                        </a>
+                        <span style={{ display: 'inline-flex', gap: 6 }}>
+                          {/* View opens the PDF in the browser's viewer, where
+                              the Print button prints the served file. */}
+                          <a
+                            className="btn btn-secondary"
+                            style={{ height: 28, fontSize: 12, padding: '0 10px' }}
+                            href={`/api/certificates/${r.certificate_document_id}?inline=1`}
+                            target="_blank"
+                            rel="noopener"
+                          >
+                            View
+                          </a>
+                          <a
+                            className="btn btn-secondary"
+                            style={{ height: 28, fontSize: 12, padding: '0 10px' }}
+                            href={`/api/certificates/${r.certificate_document_id}`}
+                          >
+                            Download PDF
+                          </a>
+                        </span>
                       ) : r.certificate_state === 'issued' ? (
                         // Cannot happen through the app any more; if it is seen
                         // there is a real inconsistency in the register.

@@ -86,9 +86,16 @@ export default async function AssetPage({
               to_char(i.examined_at,'DD Mon YYYY') AS examined_at,
               to_char(i.next_due_at,'DD Mon YYYY') AS next_due_at,
               i.result, u.name AS examiner_name,
-              EXISTS (SELECT 1 FROM documents d
-                       WHERE d.owner_inspection_id = i.id
-                         AND d.document_type = 'certificate') AS has_cert
+              /* The certificate document itself, not a boolean: this column is
+                 a link to the PDF now (view / download), so it needs the id.
+                 Scalar subquery and LIMIT 1 — one examination has one
+                 certificate, and a plain join would fan the row out if that
+                 ever stopped being true. */
+              (SELECT d.id FROM documents d
+                WHERE d.owner_inspection_id = i.id
+                  AND d.document_type = 'certificate'
+                  AND d.deleted_at IS NULL
+                LIMIT 1) AS certificate_document_id
          FROM inspections i
          LEFT JOIN users u ON u.id = i.examiner_id
         WHERE i.asset_id = $1
@@ -135,7 +142,7 @@ export default async function AssetPage({
     return {
       asset: a.rows[0] as Asset,
       sites: st.rows as { id: string; name: string }[],
-      inspections: i.rows as (Inspection & { has_cert: boolean })[],
+      inspections: i.rows as (Inspection & { certificate_document_id: string | null })[],
       hasPhoto: (p.rows[0] as { has_photo: boolean } | undefined)?.has_photo ?? false,
       docs: d.rows as {
         id: string;
@@ -585,7 +592,33 @@ export default async function AssetPage({
                     </span>
                   </td>
                   <td className="mono">{i.next_due_at ?? '—'}</td>
-                  <td className="mono muted">{i.has_cert ? 'issued' : '—'}</td>
+                  <td>
+                    {/* View / print / download, on the asset itself. "View"
+                        opens the same PDF in the browser's viewer, where the
+                        Print button prints the file the portal served — not a
+                        re-render, so what the office prints is the record.
+                        The signed-in badge is the download. */}
+                    {i.certificate_document_id ? (
+                      <span style={{ display: 'inline-flex', gap: 10 }}>
+                        <a
+                          className="link"
+                          href={`/api/certificates/${i.certificate_document_id}?inline=1`}
+                          target="_blank"
+                          rel="noopener"
+                        >
+                          View
+                        </a>
+                        <a
+                          className="link"
+                          href={`/api/certificates/${i.certificate_document_id}`}
+                        >
+                          Download
+                        </a>
+                      </span>
+                    ) : (
+                      <span className="mono muted">—</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
