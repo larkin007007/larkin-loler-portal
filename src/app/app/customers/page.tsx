@@ -52,7 +52,6 @@ export default async function CustomersPage() {
       `SELECT s.id, cu.name AS customer_name, s.name, s.postcode, s.address
          FROM sites s
          JOIN customers cu ON cu.id = s.customer_id
-        WHERE s.deleted_at IS NULL
         ORDER BY cu.name, s.name`
     );
     return { rows: rows as Row[], sites: st.rows as SiteRow[] };

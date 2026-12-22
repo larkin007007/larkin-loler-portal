@@ -115,7 +115,6 @@ export default async function AssetPage({
       `SELECT s.id, s.name
          FROM sites s
         WHERE s.customer_id = (SELECT customer_id FROM assets WHERE id = $1)
-          AND s.deleted_at IS NULL
         ORDER BY s.name`,
       [id]
     );

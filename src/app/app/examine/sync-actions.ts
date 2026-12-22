@@ -3,6 +3,7 @@
 import { requireStaff } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 import { tenantOf } from '@/lib/auth';
+import { nextReportNumber } from '@/lib/report-number';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
 
@@ -43,6 +44,12 @@ export type SyncResult =
       /** true when this call created the row, false when it was already there */
       created: boolean;
       inspectionId: string;
+      /**
+       * The number the portal issued for this report, e.g. LET010023/1. Always
+       * the number the row carries — on a retry it is the one assigned the
+       * first time, not a newly computed one.
+       */
+      reportNumber: string | null;
       certificateState: string;
     }
   | { ok: false; code: 'conflict' | 'error'; message: string };
@@ -81,18 +88,32 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
         };
       }
 
+      // THE REPORT NUMBER, ISSUED HERE OR NOT AT ALL.
+      //
+      // Larkin, 22 Dec 2026: "Q4 portal generated." The number printed in the
+      // top-right box of the report form is the portal's, not something the
+      // examiner types — so it is stamped by this INSERT.
+      //
+      // It has to be this INSERT: inspections is append-only
+      // (forbid_mutation() on UPDATE), so a number assigned at approval time
+      // would need an UPDATE the database refuses. The counter is read from the
+      // rows themselves and the read is serialised by an advisory lock on this
+      // transaction, so two devices syncing at once cannot be handed the same
+      // number. See lib/report-number.ts.
+      const reportNumber = await nextReportNumber(c, user.organisationId);
+
       // ON CONFLICT DO NOTHING + a follow-up SELECT gives us "created" vs
       // "already there" in one round trip, without a race.
-      const inserted = await c.query<{ id: string }>(
+      const inserted = await c.query<{ id: string; report_number: string | null }>(
         `INSERT INTO inspections
             (organisation_id, customer_id, asset_id, examiner_id, examination_type,
              examined_at, next_due_at, result, form_data, client_uuid, origin, captured_at,
-             interval_months)
+             interval_months, report_number)
          VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::date, $8, $9::jsonb, $10,
-                 'offline_queue', $11::timestamptz, $12)
+                 'offline_queue', $11::timestamptz, $12, $13)
          ON CONFLICT (organisation_id, client_uuid) WHERE client_uuid IS NOT NULL
          DO NOTHING
-         RETURNING id`,
+         RETURNING id, report_number`,
         [
           user.organisationId,
           asset.rows[0].customer_id,
@@ -106,23 +127,30 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
           p.clientUuid,
           p.capturedAt ?? null,
           p.intervalMonths ?? null,
+          reportNumber,
         ]
       );
 
       const created = inserted.rows.length > 0;
 
+      // A retry of an upload the server already has: the number it was given
+      // the first time is the number it keeps. The number computed above is
+      // not consumed — it was never written anywhere — so the next genuine
+      // insert reads the same maximum and is handed the same value.
       const idRow = created
         ? inserted
-        : await c.query<{ id: string }>(
-            `SELECT id FROM inspections
+        : await c.query<{ id: string; report_number: string | null }>(
+            `SELECT id, report_number FROM inspections
               WHERE organisation_id = $1 AND client_uuid = $2`,
             [user.organisationId, p.clientUuid]
           );
 
       const inspectionId = (created ? inserted : idRow).rows[0].id;
+      const assignedNumber = (created ? inserted : idRow).rows[0].report_number;
 
       // One audit row per sync, so "did this device send it" is answerable
-      // without asking the examiner (Ch.16 Observability).
+      // without asking the examiner (Ch.16 Observability). The report number is
+      // in the detail line: it is the handle the client will quote back.
       await c.query(
         `INSERT INTO sync_events (organisation_id, user_id, client_uuid, kind, outcome, detail)
          VALUES ($1, $2, $3, 'inspection', $4, $5)`,
@@ -131,7 +159,9 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
           user.userId,
           p.clientUuid,
           created ? 'ok' : 'duplicate',
-          created ? 'created' : 'already present, no duplicate written',
+          created
+            ? `created ${assignedNumber ?? '(no number)'}`
+            : 'already present, no duplicate written',
         ]
       );
 
@@ -150,6 +180,7 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
         ok: true as const,
         created,
         inspectionId,
+        reportNumber: assignedNumber,
         certificateState: state.rows[0]?.certificate_state ?? 'awaiting_approval',
       };
     });

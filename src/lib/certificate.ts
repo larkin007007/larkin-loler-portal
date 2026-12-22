@@ -493,34 +493,80 @@ export async function renderCertificate(
 
   /* ---- row 3: the equipment -------------------------------------------- */
 
-  const equipLines: string[] = [input.assetDescription];
-  if (input.manufacturer) equipLines.push(input.manufacturer);
+  // THE EQUIPMENT BOX — built by hand, not with cell(), because it carries a
+  // variable number of lines: the description, the manufacturer, a free-text
+  // "details" line, and then the two identification fields. On the reference
+  // form the ID fields sit at a fixed height because that asset had a one-line
+  // description; a register with a long description, a manufacturer and a
+  // details block would print three lines of text on top of them.
+  //
+  // So the box is laid out as a list of rows, measured, and scaled as ONE BLOCK
+  // to fit the height available. That is the only way this stays right for an
+  // asset with a two-line description and an asset with none: the rows are
+  // stacked from the top of the box, the two ID fields are stacked under them,
+  // and if the total is taller than the box the whole thing shrinks.
+  {
+    const innerW = 227.8 - L - 8;
+    const BOX_TOP = 259.2;
+    const BOX_BOT = 347.6 - 5;
 
-  cell(
-    L,
-    227.8,
-    259.2,
-    347.6,
-    'Description and Identification of the equipment:',
-    equipLines,
-    { valueSize: 9.2, valueBold: true }
-  );
-  // "Asset ID Ref:" — LARKIN'S INSTRUCTION, 21 Dec 2026: the certificate quotes
-  // the ASSET TAG. This system's register, its labels and its QR pages all key
-  // on the tag; a certificate quoting a separate id would not match the sticker
-  // on the machine. The label text is left as the form has it so the box still
-  // reads like the statutory form.
-  put('Asset ID Ref:', L + 4, ry(259.2 + 44), 7.6);
-  put(input.assetTag, L + 4, ry(259.2 + 57), 9.4, { bold: true, maxW: 167 });
-  // The reference form sets "Asset Serial" / "No:" on two lines with the value
-  // beside them, which only works because the serial there is short. A serial
-  // long enough to be useful would land on top of the label, so the value goes
-  // under it instead.
-  put('Asset Serial No:', L + 4, ry(259.2 + 74), 7.6, { maxW: 167 });
-  put(input.serialNumber || '', L + 4, ry(259.2 + 87), 9.4, {
-    bold: true,
-    maxW: 167,
-  });
+    put('Description and Identification of the equipment:', L + 4, ry(BOX_TOP + 10), 7.6, {
+      maxW: innerW,
+    });
+
+    // --- what goes in the box, in order --------------------------------
+    type Row = { text: string; size: number; bold: boolean; lh: number };
+    const rows: Row[] = [];
+
+    for (const w of wrap(input.assetDescription, innerW, 9.2, true).slice(0, 2)) {
+      rows.push({ text: w, size: 9.2, bold: true, lh: 11 });
+    }
+    if (input.manufacturer?.trim()) {
+      for (const w of wrap(input.manufacturer.trim(), innerW, 9.2, true).slice(0, 1)) {
+        rows.push({ text: w, size: 9.2, bold: true, lh: 11 });
+      }
+    }
+    if (input.details?.trim()) {
+      for (const w of wrap(input.details.trim(), innerW, 8, false).slice(0, 3)) {
+        rows.push({ text: w, size: 8, bold: false, lh: 9.5 });
+      }
+    }
+
+    // --- the two identification fields, always last ---------------------
+    rows.push({ text: 'Asset ID Ref:', size: 7.6, bold: false, lh: 11 });
+    rows.push({ text: '__TAG__', size: 9.4, bold: true, lh: 11 });
+    rows.push({ text: 'Asset Serial No:', size: 7.6, bold: false, lh: 11 });
+    rows.push({ text: '__SERIAL__', size: 9.4, bold: true, lh: 11 });
+
+    // --- measure, then scale to fit -------------------------------------
+    const wantH = rows.reduce((a, r) => a + r.lh, 0);
+    const availH = BOX_BOT - (BOX_TOP + 14);
+    const k = wantH > availH ? Math.max(0.66, availH / wantH) : 1;
+
+    let cursor = BOX_TOP + 14 + 8.4 * k; // first baseline
+    for (const r of rows) {
+      if (cursor - r.size * k > BOX_BOT + 2) break; // never spill past the box
+      if (r.text === '__TAG__') {
+        // The tag prints beside its label, on the same line as the label was
+        // just drawn: the label is the previous row, so reach forward on that
+        // baseline rather than starting a new one.
+        put(input.assetTag, L + 52, ry(cursor - 11 * k), 9.4 * k, {
+          bold: true,
+          maxW: innerW - 48,
+        });
+        continue;
+      }
+      if (r.text === '__SERIAL__') {
+        put(input.serialNumber || '', L + 56, ry(cursor - 11 * k), 9.4 * k, {
+          bold: true,
+          maxW: innerW - 52,
+        });
+        continue;
+      }
+      put(r.text, L + 4, ry(cursor), r.size * k, { bold: r.bold, maxW: innerW });
+      cursor += r.lh * k;
+    }
+  }
 
   cell(
     227.8,

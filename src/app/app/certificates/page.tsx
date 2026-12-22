@@ -41,6 +41,8 @@ type Row = {
   examiner_name: string;
   result: string;
   reference: string;
+  /** The portal-issued report number, e.g. LET010028/1. */
+  report_number: string | null;
   issued_on: string;
   filenames: string;
   bytes: number;
@@ -109,6 +111,7 @@ export default async function CertificatesPage({
               u.name  AS examiner_name,
               i.result,
               upper(substr(i.id::text, 1, 8)) AS reference,
+              i.report_number,
               to_char(ra.created_at, 'DD Mon YYYY') AS issued_on,
               d.filename AS filenames, d.bytes,
               (SELECT x.id FROM inspections x WHERE x.supersedes_id = i.id LIMIT 1) AS superseded_by
@@ -266,7 +269,7 @@ export default async function CertificatesPage({
           <table className="data">
             <thead>
               <tr>
-                <th>Reference</th>
+                <th>Report no.</th>
                 <th>Asset</th>
                 <th>Customer</th>
                 <th>Examiner</th>
@@ -280,7 +283,7 @@ export default async function CertificatesPage({
               {rows.map((r) => (
                 <tr key={r.document_id}>
                   <td className="mono" style={{ fontWeight: 600 }}>
-                    EC-{r.reference}
+                    {r.report_number ?? `EC-${r.reference}`}
                   </td>
                   <td>
                     <Link

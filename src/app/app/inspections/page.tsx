@@ -12,6 +12,8 @@ type Row = {
   examiner_name: string;
   result: string;
   certificate_state: string;
+  /** The number the portal issued when the examination was recorded. */
+  report_number: string | null;
   examined_at: string;
   origin: string;
   captured_at: string | null;
@@ -42,6 +44,7 @@ export default async function InspectionsPage({ searchParams }: Props) {
               cu.name AS customer_name,
               u.name  AS examiner_name,
               i.result, i.origin,
+              i.report_number,
               to_char(i.examined_at,'DD Mon YYYY HH24:MI') AS examined_at,
               to_char(i.captured_at,'DD Mon YYYY HH24:MI') AS captured_at,
               i.client_uuid,
@@ -159,6 +162,7 @@ export default async function InspectionsPage({ searchParams }: Props) {
           <table className="data">
             <thead>
               <tr>
+                <th>Report</th>
                 <th>Asset</th>
                 <th>Customer</th>
                 <th>Examiner</th>
@@ -171,6 +175,9 @@ export default async function InspectionsPage({ searchParams }: Props) {
             <tbody>
               {awaiting.map((r) => (
                 <tr key={r.inspection_id}>
+                  <td className="mono" style={{ fontWeight: 600 }}>
+                    {r.report_number ?? '—'}
+                  </td>
                   <td>
                     <div className="mono" style={{ fontWeight: 600 }}>
                       {r.asset_tag}
@@ -240,6 +247,7 @@ export default async function InspectionsPage({ searchParams }: Props) {
             <table className="data">
               <thead>
                 <tr>
+                  <th>Report</th>
                   <th>Asset</th>
                   <th>Customer</th>
                   <th>Result</th>
@@ -251,6 +259,9 @@ export default async function InspectionsPage({ searchParams }: Props) {
               <tbody>
                 {decided.map((r) => (
                   <tr key={r.inspection_id}>
+                    <td className="mono" style={{ fontWeight: 600 }}>
+                      {r.report_number ?? '—'}
+                    </td>
                     <td className="mono" style={{ fontWeight: 600 }}>
                       {r.asset_tag}
                     </td>

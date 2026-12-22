@@ -10,11 +10,17 @@ export function BrandingForm({
   brandInk,
   logoUrl,
   wordmark,
+  certFooter,
+  reportPrefix,
+  reportStart,
 }: {
   brand: string;
   brandInk: string;
   logoUrl: string;
   wordmark: string;
+  certFooter: string;
+  reportPrefix: string;
+  reportStart: string;
 }) {
   const [state, action, pending] = useActionState<BrandingState, FormData>(
     saveBranding,
@@ -94,6 +100,64 @@ export function BrandingForm({
             name="wordmark"
             defaultValue={wordmark}
             placeholder="Larkin Eng Services Ltd"
+            disabled={pending}
+          />
+        </div>
+
+        {/* THE REPORT NUMBER'S PREFIX AND FLOOR.
+
+            The report number printed in the top-right box of the form is
+            issued by the portal, not typed by the examiner (Larkin, 22 Dec
+            2026: "Q4 portal generated"). It reads <PREFIX><six digits>/1 —
+            LET010023/1 on the issued example — so the tenant's own prefix
+            goes here, and the start number lets an inspection body arriving
+            from paper carry on from its old book instead of beginning again
+            at 000001. */}
+        <div className="field">
+          <label htmlFor="br-report-prefix">Report number prefix</label>
+          <input
+            id="br-report-prefix"
+            name="report_prefix"
+            defaultValue={reportPrefix}
+            placeholder="LET"
+            maxLength={8}
+            pattern="[A-Za-z]{0,8}"
+            title="Letters only, e.g. LET"
+            disabled={pending}
+            className="mono"
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="br-report-start">Report number starts at</label>
+          <input
+            id="br-report-start"
+            name="report_start"
+            type="number"
+            min={1}
+            max={999999}
+            defaultValue={reportStart}
+            placeholder="1"
+            disabled={pending}
+            className="mono"
+          />
+        </div>
+
+        {/* The line at the foot of the report of thorough examination:
+            "Name and address of employer or persons making and authenticating
+            this report: Larkin Eng Services Limited, Walney Road, ,
+            Barrow-In-Furness, Cumbria, LA14 5UY, United Kingdom".
+            It is the organisation's own postal address, and it is the same on
+            every certificate they issue, so it is set once here rather than
+            typed on each examination. */}
+        <div className="field" style={{ gridColumn: '1 / -1' }}>
+          <label htmlFor="br-cert-footer">Certificate footer address</label>
+          <textarea
+            id="br-cert-footer"
+            name="cert_footer"
+            rows={2}
+            defaultValue={certFooter}
+            placeholder="Larkin Eng Services Limited, Walney Road, Barrow-In-Furness, Cumbria, LA14 5UY, United Kingdom"
             disabled={pending}
           />
         </div>

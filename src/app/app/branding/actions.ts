@@ -37,6 +37,9 @@ export async function saveBranding(
   const brandInk = String(formData.get('brand_ink') ?? '').trim() || '#ffffff';
   const logoUrl = String(formData.get('logo_url') ?? '').trim();
   const wordmark = String(formData.get('wordmark') ?? '').trim();
+  const certFooter = String(formData.get('cert_footer') ?? '').trim();
+  const reportPrefixRaw = String(formData.get('report_prefix') ?? '').trim().toUpperCase();
+  const reportStartRaw = String(formData.get('report_start') ?? '').trim();
 
   // A colour, not a style injection. The value goes into a CSS custom
   // property, so `white;}` would be a real attack if it were passed through.
@@ -50,6 +53,20 @@ export async function saveBranding(
     return { error: 'The logo path must be a path on this site, e.g. /brand-logo.jpg.' };
   }
   if (wordmark.length > 80) return { error: 'Keep the wordmark under 80 characters.' };
+  if (certFooter.length > 200) {
+    return { error: 'Keep the certificate footer under 200 characters.' };
+  }
+
+  // A report number prefix is letters only — it is printed in the corner of a
+  // statutory report as LET010023/1, and digits there would be read as part of
+  // the number itself. Blank is allowed: the portal derives initials from the
+  // organisation's name instead.
+  if (reportPrefixRaw && !/^[A-Z]{1,8}$/.test(reportPrefixRaw)) {
+    return { error: 'The report number prefix is letters only, e.g. LET.' };
+  }
+  if (reportStartRaw && !/^[0-9]{1,6}$/.test(reportStartRaw)) {
+    return { error: 'Report number starts at must be a whole number between 1 and 999999.' };
+  }
 
   const user = await requireAdmin();
 
@@ -68,6 +85,38 @@ export async function saveBranding(
                                 )
           WHERE id = $5`,
         [brand, brandInk, logoUrl, wordmark, user.organisationId]
+      );
+      // The footer prints under "Name and address of employer or persons making
+      // and authenticating this report". Merged, not replaced, so it cannot
+      // clobber keys this screen does not own — certificate_footer_json was
+      // added by migration 020 and may hold more than the address later.
+      await c.query(
+        `UPDATE organisations
+            SET certificate_footer_json = coalesce(certificate_footer_json, '{}'::jsonb)
+                                            || jsonb_build_object('address', $1::text)
+          WHERE id = $2`,
+        [certFooter, user.organisationId]
+      );
+      // The report number is the portal's, not the examiner's (Larkin, 22 Dec
+      // 2026: "Q4 portal generated"): lib/report-number.ts reads these two keys
+      // when it stamps a new examination. Stored on certificate_header_json,
+      // which is already the organisation's certificate wording block and is
+      // already guarded by guard_organisation_writes(). A blank prefix is
+      // removed rather than stored as '' so the derivation from the name is
+      // what runs.
+      await c.query(
+        `UPDATE organisations
+            SET certificate_header_json =
+                  (coalesce(certificate_header_json, '{}'::jsonb)
+                    - 'report_prefix' - 'report_start')
+                  || CASE WHEN $1::text <> ''
+                          THEN jsonb_build_object('report_prefix', $1::text)
+                          ELSE '{}'::jsonb END
+                  || CASE WHEN $2::text <> ''
+                          THEN jsonb_build_object('report_start', $2::int)
+                          ELSE '{}'::jsonb END
+          WHERE id = $3`,
+        [reportPrefixRaw, reportStartRaw === '' ? null : reportStartRaw, user.organisationId]
       );
       // The trigger writes the audit row; it names the columns that changed.
     });

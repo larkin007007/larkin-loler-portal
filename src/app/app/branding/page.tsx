@@ -25,7 +25,10 @@ export default async function BrandingPage() {
               coalesce(brand_json ->> 'brand_ink', '#ffffff') AS brand_ink,
               coalesce(brand_json ->> 'logo_url', '')         AS logo_url,
               coalesce(brand_json ->> 'wordmark', name)       AS wordmark,
-              coalesce(certificate_header_json ->> 'line1', name) AS cert_line1
+              coalesce(certificate_header_json ->> 'line1', name) AS cert_line1,
+              coalesce(certificate_header_json ->> 'report_prefix', '') AS report_prefix,
+              coalesce(certificate_header_json ->> 'report_start', '')  AS report_start,
+              coalesce(certificate_footer_json ->> 'address', '')    AS cert_footer
          FROM organisations
         WHERE id = $1`,
       [user.organisationId]
@@ -38,6 +41,9 @@ export default async function BrandingPage() {
           logo_url: string;
           wordmark: string;
           cert_line1: string;
+          report_prefix: string;
+          report_start: string;
+          cert_footer: string;
         }
       | undefined;
   });
@@ -75,6 +81,9 @@ export default async function BrandingPage() {
           brandInk={row.brand_ink}
           logoUrl={row.logo_url}
           wordmark={row.wordmark}
+          certFooter={row.cert_footer}
+          reportPrefix={row.report_prefix}
+          reportStart={row.report_start}
         />
       </div>
 
