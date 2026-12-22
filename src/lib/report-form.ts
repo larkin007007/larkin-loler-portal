@@ -367,17 +367,20 @@ export async function addReportFormPages(args: {
     for (let i = 0; i < ef.length; i += perRow) rows.push(ef.slice(i, i + perRow));
 
     const rowH = 30;
-    for (const row of rows) {
+    for (let ri = 0; ri < rows.length; ri++) {
+      // Each row of fields sits below the last — the second row of the form is
+      // not printed over the first.
+      const rowTop = eqTop + ri * rowH;
+      const row = rows[ri];
       const w = GRID_W / row.length;
       for (let i = 0; i < row.length; i++) {
         const f = row[i];
         const x1 = LEFT + w * i;
-        const x2 = x1 + w;
-        vline(x1, eqTop, eqTop + rowH);
-        put(f.label, x1 + 4, ry(eqTop + 10), 7.4);
-        put(val(f.key), x1 + 4, ry(eqTop + 23), 9, { bold: true, maxW: w - 8 });
+        vline(x1, rowTop, rowTop + rowH);
+        put(f.label, x1 + 4, ry(rowTop + 10), 7.4);
+        put(val(f.key), x1 + 4, ry(rowTop + 23), 9, { bold: true, maxW: w - 8 });
       }
-      hline(LEFT, RIGHT, eqTop + rowH);
+      hline(LEFT, RIGHT, rowTop + rowH);
     }
     hline(LEFT, RIGHT, eqTop);
     vline(LEFT, eqTop, eqTop + rows.length * rowH);
@@ -460,7 +463,7 @@ export async function addReportFormPages(args: {
 
   {
     const mTop = y;
-    const mH = 46;
+    const mH = 58;
     hline(LEFT, RIGHT, mTop);
     hline(LEFT, RIGHT, mTop + mH);
 
@@ -468,45 +471,55 @@ export async function addReportFormPages(args: {
 
     // Left: the wear block. The form calls it "Forks:" on three of the four and
     // "Overall:" on the excavator; the two measurements are Dimension and Wear.
+    //
+    // Label above value, not beside it: the two labels and the two values are
+    // four pieces of text in 200pt, and putting them on one line is what made
+    // the old layout print "Dimension" through the measurement.
     const wearLabel = input.type.wearBlock === 'overall' ? 'Overall:' : 'Forks:';
     put(wearLabel, LEFT + 4, ry(mTop + 11), 8, { bold: true });
     put('Dimension', LEFT + 4, ry(mTop + 24), 7.4);
-    put('Wear', LEFT + 60, ry(mTop + 24), 7.4);
+    put('Wear', LEFT + 76, ry(mTop + 24), 7.4);
     const f = input.fields ?? {};
-    put(String(f.forks_dimension ?? ''), LEFT + 62, ry(mTop + 24), 8, {
+    put(String(f.forks_dimension ?? ''), LEFT + 4, ry(mTop + 35), 8.6, {
       bold: true,
-      maxW: 60,
+      maxW: 66,
     });
-    put(String(f.forks_wear ?? ''), LEFT + 118, ry(mTop + 24), 8, {
+    put(String(f.forks_wear ?? ''), LEFT + 76, ry(mTop + 35), 8.6, {
       bold: true,
-      maxW: 60,
+      maxW: 66,
     });
 
     // "Other tests performed/Comments:" — the third measurement box on the form.
-    put('Other tests performed/Comments:', LEFT + 4, ry(mTop + 40), 7.4);
+    put('Other tests performed/Comments:', LEFT + 4, ry(mTop + 52), 7.4);
     const otherTests = String(f.other_tests ?? input.testsCarriedOut ?? '').trim();
-    put(otherTests, LEFT + 140, ry(mTop + 40), 8, { bold: true, maxW: splitX - LEFT - 148 });
+    put(otherTests, LEFT + 140, ry(mTop + 52), 8, { bold: true, maxW: splitX - LEFT - 148 });
 
     // Right: previous examination and next due. Both carry the form's "or
     // hours:" alternative, which is left blank when the register works in dates.
+    // The two dates are right-aligned against the right edge of the block: the
+    // form's own labels are long, and a value placed at a fixed offset from the
+    // label prints through it.
+    const dateRight = RIGHT - 4;
     const prevStr = input.previousExaminedAt ? ukSlashDate(input.previousExaminedAt) : '—';
     put('Date of previous examination:', splitX + 4, ry(mTop + 11), 7.4);
-    put(prevStr, splitX + 130, ry(mTop + 11), 8.4, { bold: true });
+    put(prevStr, dateRight, ry(mTop + 11), 8.4, { bold: true, align: 'right' });
     put('or hours:', splitX + 4, ry(mTop + 21), 7.4);
-    put(
-      String(f.previous_hours ?? ''),
-      splitX + 50,
-      ry(mTop + 21),
-      8.4,
-      { bold: true, maxW: 60 }
-    );
-
-    put('Latest date for next examination:', splitX + 4, ry(mTop + 33), 7.4);
-    put(ukSlashDate(input.nextDueAt), splitX + 140, ry(mTop + 33), 8.4, { bold: true });
-    put('or hours:', splitX + 4, ry(mTop + 43), 7.4);
-    put(String(f.next_hours ?? ''), splitX + 50, ry(mTop + 43), 8.4, {
+    put(String(f.previous_hours ?? ''), dateRight, ry(mTop + 21), 8.4, {
       bold: true,
       maxW: 60,
+      align: 'right',
+    });
+
+    put('Latest date for next examination:', splitX + 4, ry(mTop + 38), 7.4);
+    put(ukSlashDate(input.nextDueAt), dateRight, ry(mTop + 38), 8.4, {
+      bold: true,
+      align: 'right',
+    });
+    put('or hours:', splitX + 4, ry(mTop + 48), 7.4);
+    put(String(f.next_hours ?? ''), dateRight, ry(mTop + 48), 8.4, {
+      bold: true,
+      maxW: 60,
+      align: 'right',
     });
 
     vline(LEFT, mTop, mTop + mH);
@@ -553,8 +566,10 @@ export async function addReportFormPages(args: {
         borderColor: k.ruleCol,
       });
       if (i === which) {
-        // Drawn inside the 7pt box (fromTop lineY+7 .. lineY+14).
-        k.tick(boxX + 0.9, lineY + 7.6, 5.6);
+        // Drawn inside the 7pt box: the box spans fromTop lineY .. lineY+7, and
+        // tick() places its strokes from the top of the square it is given, so
+        // this sits 1.1pt down and ends 5.7pt down — inside the border.
+        k.tick(boxX + 0.95, lineY + 1.1, 5.4);
       }
       put(DECLARATION_STATEMENTS[i], boxX + 12, ry(lineY), 7.4, {
         maxW: GRID_W - 30,
