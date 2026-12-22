@@ -320,7 +320,7 @@ export async function renderCertificate(
 
     if (value) {
       const lines = Array.isArray(value) ? value : [value];
-      let cursor = Math.max(yTopCursor + 1, yTop + 26);
+      let cursor = Math.max(yTopCursor + 3, yTop + 18);
       for (const line of lines) {
         if (!line) {
           cursor += vs + 1.5;
@@ -355,13 +355,38 @@ export async function renderCertificate(
   // Right: the brand pill, the strapline and the telephone number. On the
   // reference these are a red lozenge containing the company name; here the
   // tenant's own name goes in the pill so a white-label install reads right.
+  //
+  // The name is fitted to the lozenge rather than clipped: the reference says
+  // "LARKIN" because that is the short trading name, and our organisation name
+  // is "Larkin Eng Services Limited" — 25 characters. Longest name that still
+  // fits gets two lines and the largest size that works, stepping down until it
+  // does. A truncated company name on the face of a statutory report reads as a
+  // system fault, not as a long name.
   page.drawRectangle({ x: 447, y: ry(42), width: 130, height: 30, color: red });
-  put(input.organisationName.toUpperCase(), 512, ry(32), 11, {
-    bold: true,
-    align: 'center',
-    color: rgb(1, 1, 1),
-    maxW: 122,
-  });
+  const pillW = 122;
+  const orgUpper = input.organisationName.toUpperCase();
+  let pillSize = 10.5;
+  let pillLines = wrap(orgUpper, pillW, pillSize, true);
+  while (pillLines.length > 2 && pillSize > 6.5) {
+    pillSize -= 0.5;
+    pillLines = wrap(orgUpper, pillW, pillSize, true);
+  }
+  if (pillLines.length > 2) pillLines = [orgUpper];
+  {
+    // Vertically centre the one or two lines inside the 30pt lozenge.
+    const lineH = pillSize + 2;
+    const blockH = pillLines.length * lineH;
+    let py = ry(27) + blockH / 2 - lineH + pillSize * 0.82;
+    for (const line of pillLines) {
+      put(line, 512, py, pillSize, {
+        bold: true,
+        align: 'center',
+        color: rgb(1, 1, 1),
+        maxW: pillW,
+      });
+      py -= lineH;
+    }
+  }
   put('ENGINEERED SOLUTIONS PARTNER', 577, ry(52), 6.4, { align: 'right' });
 
   // Title and the regulation reference, centred.
@@ -369,13 +394,23 @@ export async function renderCertificate(
     bold: true,
     align: 'center',
   });
-  put(
-    'This report complies with the requirements of the Lifting Operations and Lifting Equipment Regulations 1998 and the Work at Height Regulations 2005',
-    PAGE_W / 2,
-    ry(120),
-    9,
-    { bold: true, align: 'center' }
-  );
+  // The compliance sentence is 165 characters: at 9pt bold it is wider than the
+  // page, so it wraps and both lines are centred. Left to itself it runs off the
+  // edge and the last words are lost — which on a statutory form is the clause
+  // that says which regulations the report is made under.
+  {
+    const compLines = wrap(
+      'This report complies with the requirements of the Lifting Operations and Lifting Equipment Regulations 1998 and the Work at Height Regulations 2005',
+      R - L,
+      9,
+      true
+    );
+    let cy = 118;
+    for (const line of compLines) {
+      put(line, PAGE_W / 2, ry(cy), 9, { bold: true, align: 'center' });
+      cy += 11;
+    }
+  }
 
   /* ---- the grid -------------------------------------------------------- */
   //
@@ -396,7 +431,14 @@ export async function renderCertificate(
   vline(302.4, 259.2, 347.6); // SWL | Date of Manufacture
   vline(437.2, 259.2, 347.6); // Date of Manufacture | Previous
   vline(227.8, 347.6, 477.8); // questions | intervals
-  vline(482.4, 477.8, 619.9); // defect rows: label | value
+  // The four defect-and-test rows are THREE columns on the reference form:
+  // the question (52.4-321.4), the answer (321.4-482.4) and an empty column
+  // (482.4-557) — on the paper form that last column is where a second
+  // examiner countersigns a defect. Measured, not guessed: a scan of the
+  // reference page finds verticals at exactly 321.4 and 482.4 across
+  // 477.8-585.8, and neither of them anywhere else.
+  vline(321.4, 477.8, 585.8);
+  vline(482.4, 477.8, 619.9);
   vline(191.8, 619.9, 706.3); // name | authenticating
   vline(347.6, 619.9, 706.3); // authenticating | next date
 
@@ -469,9 +511,16 @@ export async function renderCertificate(
   // on the machine. The label text is left as the form has it so the box still
   // reads like the statutory form.
   put('Asset ID Ref:', L + 4, ry(259.2 + 44), 7.6);
-  put(input.assetTag, L + 4, ry(259.2 + 58), 9.4, { bold: true, maxW: 167 });
-  put('Asset Serial No:', L + 4, ry(259.2 + 74), 7.6, { maxW: 78 });
-  put(input.serialNumber || '', L + 58, ry(259.2 + 74), 9.4, { bold: true, maxW: 113 });
+  put(input.assetTag, L + 4, ry(259.2 + 57), 9.4, { bold: true, maxW: 167 });
+  // The reference form sets "Asset Serial" / "No:" on two lines with the value
+  // beside them, which only works because the serial there is short. A serial
+  // long enough to be useful would land on top of the label, so the value goes
+  // under it instead.
+  put('Asset Serial No:', L + 4, ry(259.2 + 74), 7.6, { maxW: 167 });
+  put(input.serialNumber || '', L + 4, ry(259.2 + 87), 9.4, {
+    bold: true,
+    maxW: 167,
+  });
 
   cell(
     227.8,
@@ -586,19 +635,21 @@ export async function renderCertificate(
   ];
 
   for (const [yTop, yBot, label, value] of defectRows) {
-    const lines = wrap(label, 482.4 - L - 8, 7.4);
+    const labelW = 321.4 - L - 8;
+    const valueW = 482.4 - 321.4 - 8;
+    const lines = wrap(label, labelW, 7.4);
     // Vertically centre a multi-line label in its box.
     const blockH = lines.length * 8.2;
     let ty = yTop + (yBot - yTop - blockH) / 2 + 7;
     for (const line of lines) {
-      put(line, L + 4, ry(ty), 7.4);
+      put(line, L + 4, ry(ty), 7.4, { maxW: labelW });
       ty += 8.2;
     }
     // The value can be free text several lines long; wrap it into the value box.
-    const vlines = wrap(value, R - 482.4 - 8, 8.6, true);
+    const vlines = wrap(value, valueW, 8.6, true);
     let vy = yTop + (yBot - yTop - vlines.length * 9.6) / 2 + 7;
     for (const line of vlines) {
-      put(line, 486.4, ry(vy), 8.6, { bold: true, maxW: R - 482.4 - 8 });
+      put(line, 325.4, ry(vy), 8.6, { bold: true, maxW: valueW });
       vy += 9.6;
     }
   }

@@ -96,6 +96,22 @@ type InspectionRow = {
   examiner_name: string;
   certificate_state: string;
   existing_document_id: string | null;
+  /* --- added for the Sitecert layout, migration 020 ------------------------ */
+  asset_manufacturer: string | null;
+  asset_year_of_manufacture: number | null;
+  asset_details: string | null;
+  customer_address: string | null;
+  site_address: string | null;
+  organisation_address: string | null;
+  examiner_qualification: string | null;
+  report_number: string | null;
+  interval_months: number | null;
+  report_answers: Record<string, unknown> | null;
+  tests_carried_out: string | null;
+  /* The examination this one followed, for "Date of Previous Thorough
+     Examination". Read with a lateral join in the same SELECT rather than a
+     round trip: the box is on the form and a gap in it looks like an omission. */
+  previous_examined_at: Date | null;
 };
 
 export async function issueCertificate(
@@ -125,13 +141,20 @@ export async function issueCertificate(
       `SELECT i.id, i.organisation_id, i.customer_id, i.asset_id,
               i.examination_type, i.examined_at, i.next_due_at, i.result,
               i.form_data, i.examiner_id,
+              i.report_number, i.interval_months, i.report_answers,
+              i.tests_carried_out,
               a.asset_tag, a.description AS asset_description,
               a.serial_number, a.swl_kg,
-              s.name AS site_name,
+              a.manufacturer AS asset_manufacturer,
+              a.year_of_manufacture AS asset_year_of_manufacture,
+              a.details AS asset_details,
+              s.name AS site_name, s.address AS site_address,
               cu.name AS customer_name, cu.trading_name AS customer_trading_name,
-              o.name AS organisation_name,
-              u.name AS examiner_name,
+              cu.address AS customer_address,
+              o.name AS organisation_name, o.address AS organisation_address,
+              u.name AS examiner_name, u.qualification AS examiner_qualification,
               cs.certificate_state,
+              prev.examined_at AS previous_examined_at,
               (SELECT d.id FROM documents d
                 WHERE d.owner_inspection_id = i.id
                   AND d.document_type = 'certificate'
@@ -144,6 +167,18 @@ export async function issueCertificate(
          JOIN users u       ON u.id = i.examiner_id
          LEFT JOIN sites s  ON s.id = a.site_id
          JOIN inspection_certificate_state cs ON cs.inspection_id = i.id
+         /* The previous examination of this asset: the one dated before this
+            one, if any. LATERAL so it is one pass, and no composite index —
+            the comparison is on dates already stored on the same asset. */
+         LEFT JOIN LATERAL (
+           SELECT p.examined_at
+             FROM inspections p
+            WHERE p.asset_id = i.asset_id
+              AND p.id <> i.id
+              AND p.examined_at < i.examined_at
+            ORDER BY p.examined_at DESC
+            LIMIT 1
+         ) prev ON true
         WHERE i.id = $1`,
       [inspectionId]
     );
@@ -180,25 +215,49 @@ export async function issueCertificate(
 
   const rendered = await renderCertificate({
     organisationName: info.organisation_name,
+    organisationAddress: info.organisation_address,
     customerName: info.customer_trading_name || info.customer_name,
+    customerAddress: info.customer_address,
     assetTag: info.asset_tag,
     assetDescription: info.asset_description,
+    manufacturer: info.asset_manufacturer,
+    yearOfManufacture: info.asset_year_of_manufacture,
     serialNumber: info.serial_number,
     swlKg: info.swl_kg,
+    details: info.asset_details,
     location: info.site_name,
+    siteName: info.site_name,
+    siteAddress: info.site_address,
     examinationType: info.examination_type,
     examinedAt,
     nextDueAt: nextDue,
+    previousExaminedAt:
+      info.previous_examined_at instanceof Date
+        ? info.previous_examined_at
+        : info.previous_examined_at
+          ? new Date(info.previous_examined_at)
+          : null,
+    reportNumber: info.report_number,
+    intervalMonths: info.interval_months,
+    reportAnswers: (info.report_answers ?? null) as
+      | import('@/lib/certificate').ReportAnswers
+      | null,
     result: info.result,
     defects:
       typeof info.form_data?.defects === 'string'
         ? (info.form_data.defects as string)
         : null,
-    examinerName: info.examiner_name,
-    examinerRef:
-      typeof info.form_data?.examinerRef === 'string'
-        ? (info.form_data.examinerRef as string)
+    defectCouldBecomeDanger:
+      typeof info.form_data?.defectCouldBecomeDanger === 'string'
+        ? (info.form_data.defectCouldBecomeDanger as string)
         : null,
+    repairRequired:
+      typeof info.form_data?.repairRequired === 'string'
+        ? (info.form_data.repairRequired as string)
+        : null,
+    testsCarriedOut: info.tests_carried_out,
+    examinerName: info.examiner_name,
+    examinerRef: info.examiner_qualification,
     certificateRef: reference,
     issuedAt,
     approvedByName,
