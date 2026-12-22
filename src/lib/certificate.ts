@@ -33,7 +33,13 @@ import { createHash } from 'node:crypto';
  *   left edge   52.4    right edge  557.0    (width 504.6)
  *   horizontal rules at y = 146.0, 180.0, 259.2, 347.6, 477.8, 512.5,
  *                          536.7, 561.6, 585.8, 619.9, 706.3, 737.0
- *   vertical dividers    = 227.8, 302.4, 382.9, 437.2, 482.4, 191.8, 347.6
+ *   vertical dividers    = 227.8, 326.4, 382.9, 437.2, 482.4, 191.8, 347.6
+ *
+ * (326.4, not the 302.4 measured off the bitmap: Larkin, 22 Dec 2026 — "the
+ *  red needs resizing so the Safe Working Load KG fits on top line." At 302.4
+ *  the column is 74.6pt wide and "Safe Working Load (Kg):" is 82.6pt at 7.6, so
+ *  the label wrapped and its tail crossed the divider. The Date of Manufacture
+ *  box is only ever a four-digit year, so it gives up the width.)
  *
  * Those numbers are the whole point: the form is a bordered grid of boxes, in
  * the wording of the Lifting Operations and Lifting Equipment Regulations 1998
@@ -376,6 +382,12 @@ export async function renderCertificate(
   /**
    * One box of the form: its label at the top, then the value under it.
    * `value` may be an array to force a line break (addresses, "Asset Serial No:").
+   *
+   * A value line that is too long for the box is now WRAPPED rather than
+   * shrunk-then-truncated. Larkin, 22 Dec 2026: "addresses need to be wrapped to
+   * fit properly. Comma denotes new line!" — an address that ends in an ellipsis
+   * is a report that does not say where the machine was, and the certification
+   * box is a fixed size the text has to fit inside, not the other way round.
    */
   const cell = (
     x1: number,
@@ -391,6 +403,10 @@ export async function renderCertificate(
       centre?: boolean;
       labelCentre?: boolean;
       pad?: number;
+      /** Set on the free-text boxes whose lines carry no punctuation — an
+       *  address typed as one long string with newlines still works either
+       *  way, but a comma-separated one only breaks where the commas are. */
+      wrapAtCommas?: boolean;
     } = {}
   ) => {
     const pad = opts.pad ?? 4;
@@ -410,22 +426,79 @@ export async function renderCertificate(
     }
 
     if (value) {
-      const lines = Array.isArray(value) ? value : [value];
-      let cursor = Math.max(yTopCursor + 3, yTop + 18);
+      const raw = Array.isArray(value) ? value : [value];
+
+      // Wrap every value line to the width of the box. `wrap()` already splits
+      // on whitespace, which is where the breaks have to be for a postal
+      // address; a comma is handled by the caller turning one into a newline
+      // before it gets here (see addressLines()).
+      const lines: string[] = [];
+      for (const line of raw) {
+        if (!line) {
+          lines.push('');
+          continue;
+        }
+        for (const w of wrap(line, innerW, vs, opts.valueBold ?? false)) {
+          lines.push(w);
+        }
+      }
+
+      // Room left for the value, and how many lines it would need at this size.
+      // A address with six comma-parts in a box built for four would otherwise
+      // lose its last line off the bottom of the box — the `break` below breaks
+      // silently, which is a report with a postcode missing. So the value SHRINKS
+      // to fit instead, down to a floor of 60% where it stops being readable.
+      const startY = Math.max(yTopCursor + 3, yTop + 18);
+      const room = yBot - 2 - startY;
+      const need = lines.length * (vs + 1.5) - 1.5;
+      let size = vs;
+      if (need > room && need > 0) {
+        size = Math.max(vs * 0.6, (vs * room) / need);
+      }
+      const step = size + 1.5;
+
+      let cursor = startY;
       for (const line of lines) {
         if (!line) {
-          cursor += vs + 1.5;
+          cursor += step;
           continue;
         }
         if (cursor > yBot - 2) break;
-        put(line, opts.centre ? (x1 + x2) / 2 : x1 + pad, ry(cursor), vs, {
+        put(line, opts.centre ? (x1 + x2) / 2 : x1 + pad, ry(cursor), size, {
           bold: opts.valueBold ?? false,
           align: opts.centre ? 'center' : 'left',
-          maxW: innerW,
+          // No maxW: the line has already been wrapped to fit, and a maxW here
+          // would shrink a line that is exactly the right length.
         });
-        cursor += vs + 1.5;
+        cursor += step;
       }
     }
+  };
+
+  /**
+   * "Comma denotes new line" — Larkin, 22 Dec 2026.
+   *
+   * An address typed into one field as "Unit 7, Dockside Estate, Park Road,
+   * Barrow-in-Furness, LA14 4TL" is one long line that will not fit a column of
+   * the form. The commas are where the author meant the breaks to be, so they
+   * become line breaks. Existing newlines are kept as they are, so an address
+   * that already has the right shape is untouched.
+   *
+   * A comma is only turned into a break when there is more text after it: a
+   * trailing comma ("Unit 7,") is a typo, not a request for a blank line.
+   */
+  const addressLines = (s: string | null | undefined): string[] => {
+    const raw = (s ?? '').trim();
+    if (!raw) return [];
+    return raw
+      .split(/\r?\n/)
+      .flatMap((para) =>
+        para
+          .split(/,\s*/)
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .map((part, i, arr) => (i < arr.length - 1 ? `${part},` : part))
+      );
   };
 
   /* ---- header ---------------------------------------------------------- */
@@ -547,7 +620,7 @@ export async function renderCertificate(
   // vertical dividers, each over the rows it actually spans
   vline(227.8, T, 347.6); // date row, parties, equipment
   vline(382.9, T, 180); // third date box
-  vline(302.4, 259.2, 347.6); // SWL | Date of Manufacture
+  vline(326.4, 259.2, 347.6); // SWL | Date of Manufacture
   vline(437.2, 259.2, 347.6); // Date of Manufacture | Previous
   vline(227.8, 347.6, 477.8); // questions | intervals
   // The four defect-and-test rows are THREE columns on the reference form:
@@ -588,17 +661,18 @@ export async function renderCertificate(
     180,
     259.2,
     'Name and Address of Employer for whom the thorough examination was made:',
-    [
-      input.customerName,
-      ...(input.customerAddress ? input.customerAddress.split('\n') : []),
-    ],
+    [...addressLines(input.customerName), ...addressLines(input.customerAddress)],
     { valueSize: 8.8 }
   );
 
+  // "Address of premises at which the examination was made" — the box the
+  // examiner filled in, or the asset's own site when nothing was recorded.
+  // Commas become line breaks (addressLines) and anything still too long for
+  // the column is word-wrapped by cell().
   const premisesRaw = (input.premisesAddress ?? '').trim() || (input.siteAddress ?? '').trim();
   const premises = premisesRaw
-    ? premisesRaw.split('\n')
-    : [input.premisesName || input.siteName || input.location || ''];
+    ? addressLines(premisesRaw)
+    : addressLines(input.premisesName || input.siteName || input.location || '');
 
   cell(
     227.8,
@@ -606,7 +680,7 @@ export async function renderCertificate(
     180,
     259.2,
     'Address of premises at which the examination was made:',
-    [premises[0] ?? '', ...premises.slice(1)],
+    premises,
     { valueSize: 8.8 }
   );
 
@@ -703,16 +777,16 @@ export async function renderCertificate(
 
   cell(
     227.8,
-    302.4,
+    326.4,
     259.2,
     347.6,
     'Safe Working Load (Kg):',
     input.swlKg ? `${input.swlKg}kg` : '',
-    { centre: true, valueSize: 9.6, valueBold: true }
+    { centre: true, labelCentre: true, valueSize: 9.6, valueBold: true }
   );
 
   cell(
-    302.4,
+    326.4,
     437.2,
     259.2,
     347.6,

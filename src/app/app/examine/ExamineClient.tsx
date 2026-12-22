@@ -523,7 +523,10 @@ export function ExamineClient({
       intervalMonths: selectedType?.defaultIntervalMonths ?? null,
       capturedAt: now,
       formData: { ...(existing?.formData ?? {}), notes },
-      premisesName: premisesValue.split('\n')[0]?.trim() || null,
+      // The name is the first line — and a comma is a line break as far as the
+      // certificate is concerned, so "Unit 7, Dockside Estate" is named by its
+      // first part, not by the whole string. See addressLines() in certificate.ts.
+      premisesName: (premisesValue.split(/[\n,]/)[0] ?? '').trim() || null,
       premisesAddress: premisesValue.trim() || null,
       // The four answers the report prints about the interval and the scheme
       // come from the chosen examination type, plus the two new ones the
@@ -1091,7 +1094,7 @@ export function ExamineClient({
               {premisesList.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name ? `${p.name} — ` : ''}
-                  {p.address.split('\n')[0]}
+                  {p.address.split(/[\n,]/)[0]}
                 </option>
               ))}
             </select>
@@ -1108,7 +1111,7 @@ export function ExamineClient({
               setPremisesText(e.target.value);
               setPremisesDirty(true);
               autosave({
-                premisesName: e.target.value.split('\n')[0]?.trim() || null,
+                premisesName: (e.target.value.split(/[\n,]/)[0] ?? '').trim() || null,
                 premisesAddress: e.target.value,
               });
             }}
