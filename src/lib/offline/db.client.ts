@@ -62,6 +62,23 @@ export type DraftInspection = {
   formData: Record<string, unknown>;
 
   /**
+   * "Address of premises at which the examination was made." Snapshotted onto
+   * the inspection rather than referenced, so correcting the address list later
+   * cannot rewrite a report that has already been signed (migration 021).
+   */
+  premisesName?: string | null;
+  premisesAddress?: string | null;
+
+  /**
+   * The answers the report prints: first_after_install, installed_correctly,
+   * and the four interval/scheme answers from the examination type.
+   */
+  reportAnswers?: Record<string, unknown> | null;
+
+  /** "Particulars of any tests carried out as part of the examination." */
+  testsCarriedOut?: string | null;
+
+  /**
    * Ch.16 Conflict: "Last-write-wins is wrong for statutory records. Detect by
    * version plus updated_at, then present both versions to the examiner."
    */
@@ -105,6 +122,16 @@ export type CachedAsset = {
   status: string;
   nextDueAt: string | null;
   lastExaminedAt: string | null;
+  /**
+   * The default for "Address of premises at which the examination was made"
+   * (Larkin, 22 Dec 2026: "default to location of the asset with the address of
+   * the customer"). Cached with the asset because the picker must open already
+   * filled in, with no network.
+   */
+  customerId?: string | null;
+  customerAddress?: string | null;
+  siteName?: string | null;
+  siteAddress?: string | null;
   cachedAt: string;
 };
 
@@ -164,6 +191,23 @@ export type CachedExamType = {
   cachedAt: string;
 };
 
+/**
+ * A cached premises address.
+ *
+ * Added 22 Dec 2026 with the address picker. The capture form is offline-first,
+ * and a dropdown that only fills when you have signal is empty in exactly the
+ * place the work is: a basement plant room. So the list is cached beside the
+ * register and the examination types.
+ */
+export type CachedPremisesAddress = {
+  id: string;
+  name: string | null;
+  address: string;
+  customerId: string | null;
+  lastUsedAt: string | null;
+  cachedAt: string;
+};
+
 /** One row per sync attempt — Ch.16 "Observability". */
 export type SyncLogEntry = {
   id?: number;
@@ -176,6 +220,13 @@ export type SyncLogEntry = {
 
 class LolerOfflineDb extends Dexie {
   drafts!: Table<DraftInspection, string>;
+  /**
+   * The premises address list, cached so the picker works with no network.
+   *
+   * A separate table rather than a field on the draft: the list is shared by
+   * every examination in the visit, not owned by one draft.
+   */
+  premises?: Table<CachedPremisesAddress, string>;
   photos!: Table<QueuedPhoto, string>;
   assets!: Table<CachedAsset, string>;
   queue!: Table<CachedQueueItem, string>;
@@ -212,6 +263,19 @@ class LolerOfflineDb extends Dexie {
       assets: 'id, assetTag, status',
       queue: 'queueId, assetId, customerName, assetTag',
       examTypes: 'code, sortOrder',
+      syncLog: '++id, at, kind, clientUuid',
+    });
+
+    // v4 adds the premises address cache (22 Dec 2026, address picker).
+    // Additive once more: no existing table changes shape, so a device that
+    // never opens this version keeps its data intact on v3.
+    this.version(4).stores({
+      drafts: 'clientUuid, status, assetId, deviceUpdatedAt',
+      photos: 'clientPhotoId, draftClientUuid, status',
+      assets: 'id, assetTag, status',
+      queue: 'queueId, assetId, customerName, assetTag',
+      examTypes: 'code, sortOrder',
+      premises: 'id, customerId, lastUsedAt',
       syncLog: '++id, at, kind, clientUuid',
     });
   }

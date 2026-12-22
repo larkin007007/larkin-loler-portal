@@ -34,6 +34,20 @@ const InspectionPayload = z.object({
   nextDueAt: z.string().min(10),
   capturedAt: z.string().nullable().optional(),
   formData: z.record(z.unknown()).default({}),
+  /**
+   * "Address of premises at which the examination was made" — what the examiner
+   * recorded, snapshotted onto the inspection (migration 021). Optional: an
+   * examination captured before that page existed sends neither, and the
+   * certificate falls back to the asset's site address.
+   */
+  premisesName: z.string().max(120).nullable().optional(),
+  premisesAddress: z.string().max(400).nullable().optional(),
+  /** "Is this the first examination after installation or assembly at a new
+   *  site or location?" and the follow-up, plus the four answers the report
+   *  prints about the interval and the scheme. Written to report_answers. */
+  reportAnswers: z.record(z.unknown()).nullable().optional(),
+  /** "Particulars of any tests carried out as part of the examination." */
+  testsCarriedOut: z.string().max(400).nullable().optional(),
   /** what the device last saw, for conflict detection (Ch.16) */
   serverVersion: z.string().nullable().optional(),
 });
@@ -108,9 +122,11 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
         `INSERT INTO inspections
             (organisation_id, customer_id, asset_id, examiner_id, examination_type,
              examined_at, next_due_at, result, form_data, client_uuid, origin, captured_at,
-             interval_months, report_number)
+             interval_months, report_number,
+             premises_name, premises_address, report_answers, tests_carried_out)
          VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::date, $8, $9::jsonb, $10,
-                 'offline_queue', $11::timestamptz, $12, $13)
+                 'offline_queue', $11::timestamptz, $12, $13,
+                 $14, $15, $16::jsonb, $17)
          ON CONFLICT (organisation_id, client_uuid) WHERE client_uuid IS NOT NULL
          DO NOTHING
          RETURNING id, report_number`,
@@ -128,6 +144,10 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
           p.capturedAt ?? null,
           p.intervalMonths ?? null,
           reportNumber,
+          p.premisesName?.trim() || null,
+          p.premisesAddress?.trim() || null,
+          p.reportAnswers ? JSON.stringify(p.reportAnswers) : null,
+          p.testsCarriedOut?.trim() || null,
         ]
       );
 
@@ -147,6 +167,47 @@ export async function syncInspection(raw: unknown): Promise<SyncResult> {
 
       const inspectionId = (created ? inserted : idRow).rows[0].id;
       const assignedNumber = (created ? inserted : idRow).rows[0].report_number;
+
+      // THE PREMISES ADDRESS LIST
+      //
+      // Larkin, 22 Dec 2026: "this would then allow typing of new address on a
+      // new table with drop down of other addresses already typed for quick
+      // selection. This list will expand forever but will not be massive."
+      //
+      // So the address the examiner typed is remembered for next time. Two
+      // statements rather than one, because the point is different in each:
+      //   * DO NOTHING on conflict, because the unique index on
+      //     (organisation_id, md5(lower(btrim(address)))) means the same address
+      //     typed twice is ONE row — including a retry of this very sync, which
+      //     is why it is safe to run on a duplicate delivery.
+      //   * last_used_at is bumped afterwards, so the dropdown can put the
+      //     addresses actually in use at the top instead of the oldest.
+      //
+      // Only for a created row: a duplicate delivery has already done this, and
+      // bumping the timestamp twice on a retry would make "recently used" a
+      // record of retries rather than of examinations.
+      if (created && p.premisesAddress?.trim()) {
+        await c.query(
+          `INSERT INTO premises_addresses
+             (organisation_id, customer_id, name, address, created_by, last_used_at)
+           VALUES ($1, $2, $3, $4, $5, now())
+           ON CONFLICT DO NOTHING`,
+          [
+            user.organisationId,
+            asset.rows[0].customer_id,
+            p.premisesName?.trim() || null,
+            p.premisesAddress.trim(),
+            user.userId,
+          ]
+        );
+        await c.query(
+          `UPDATE premises_addresses
+              SET last_used_at = now()
+            WHERE organisation_id = $1
+              AND md5(lower(btrim(address))) = md5(lower(btrim($2)))`,
+          [user.organisationId, p.premisesAddress.trim()]
+        );
+      }
 
       // One audit row per sync, so "did this device send it" is answerable
       // without asking the examiner (Ch.16 Observability). The report number is
@@ -308,6 +369,16 @@ export async function fetchAssetCache(): Promise<
     status: string;
     nextDueAt: string | null;
     lastExaminedAt: string | null;
+    /**
+     * The default for "Address of premises at which the examination was made":
+     * the asset's own location with the customer's address (Larkin, 22 Dec 2026).
+     * Cached beside the asset because the picker has to open already filled in,
+     * with no network.
+     */
+    customerId: string | null;
+    customerAddress: string | null;
+    siteName: string | null;
+    siteAddress: string | null;
   }[]
 > {
   const user = await requireStaff();
@@ -321,12 +392,19 @@ export async function fetchAssetCache(): Promise<
       status: string;
       next_due_at: string | null;
       last_examined_at: string | null;
+      customer_id: string;
+      customer_address: string | null;
+      site_name: string | null;
+      site_address: string | null;
     }>(
       `SELECT a.id, a.asset_tag, a.description, cu.name AS customer_name, a.status,
               to_char(a.next_due_at,'YYYY-MM-DD') AS next_due_at,
-              to_char(a.last_examined_at,'YYYY-MM-DD') AS last_examined_at
+              to_char(a.last_examined_at,'YYYY-MM-DD') AS last_examined_at,
+              a.customer_id, cu.address AS customer_address,
+              s.name AS site_name, s.address AS site_address
          FROM assets a
          JOIN customers cu ON cu.id = a.customer_id
+         LEFT JOIN sites s ON s.id = a.site_id
         WHERE a.deleted_at IS NULL
         ORDER BY a.next_due_at NULLS LAST
         LIMIT 500`
@@ -339,6 +417,10 @@ export async function fetchAssetCache(): Promise<
       status: r.status,
       nextDueAt: r.next_due_at,
       lastExaminedAt: r.last_examined_at,
+      customerId: r.customer_id,
+      customerAddress: r.customer_address,
+      siteName: r.site_name,
+      siteAddress: r.site_address,
     }));
   });
 }
@@ -410,5 +492,80 @@ export async function fetchExamTypes(): Promise<
         },
       };
     });
+  });
+}
+
+/**
+ * THE PREMISES ADDRESS LIST, AS THE CAPTURE SCREEN SEES IT.
+ *
+ * Asked for by Larkin, 22 Dec 2026: "Address of premises needs to be default to
+ * location of the asset with the address of the customer and an option to change
+ * this - this would then allow typing of new address on a new table with drop
+ * down of other addresses already typed for quick selection. This list will
+ * expand forever but will not be massive."
+ *
+ * WHY IT IS FETCHED WITH THE ASSET CACHE
+ *
+ *   The picker is on the capture form, which works with no network at all
+ *   (Ch.7, Ch.16). A dropdown that only works when you have signal is a dropdown
+ *   that is empty in a basement — which is exactly where the examiner is. So the
+ *   list is cached in IndexedDB beside the register and the exam types.
+ *
+ * ORDER
+ *
+ *   The customer's own addresses first, then by most recently used, then by
+ *   name. The addresses a person uses are the ones they used last, and the
+ *   customer's own sites are the commonest answer to "where is this machine".
+ *   Ordering by "lower(coalesce(name, address))" alone would bury the one
+ *   address typed this morning under the alphabet.
+ *
+ * A BIG LIST IS NOT A PROBLEM
+ *
+ *   One row per distinct address per tenant — hundreds, not millions, as Larkin
+ *   said. The LIMIT is there for a tenant that has been running for a decade
+ *   rather than as a real ceiling; the picker is a select, and a select with two
+ *   thousand options is still a select.
+ */
+export type PremisesAddress = {
+  id: string;
+  name: string | null;
+  address: string;
+  customerId: string | null;
+  lastUsedAt: string | null;
+};
+
+export async function fetchPremisesAddresses(
+  customerId?: string | null
+): Promise<PremisesAddress[]> {
+  const user = await requireStaff();
+
+  return withTenant(tenantOf(user), async (c) => {
+    const { rows } = await c.query<{
+      id: string;
+      name: string | null;
+      address: string;
+      customer_id: string | null;
+      last_used_at: Date | null;
+    }>(
+      // No composite index needed: it is one tenant's list, ordered in the
+      // database only by the two cheap keys. The customer-first ordering is a
+      // boolean sort, not a WHERE, so the list is never truncated to one
+      // customer's addresses.
+      `SELECT id, name, address, customer_id, last_used_at
+         FROM premises_addresses
+        WHERE organisation_id = current_org()
+        ORDER BY (customer_id IS NOT DISTINCT FROM $1::uuid) DESC NULLS LAST,
+                 last_used_at DESC NULLS LAST,
+                 lower(coalesce(name, address)) COLLATE "C"
+        LIMIT 500`,
+      [customerId ?? null]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      address: r.address,
+      customerId: r.customer_id,
+      lastUsedAt: r.last_used_at ? new Date(r.last_used_at).toISOString() : null,
+    }));
   });
 }

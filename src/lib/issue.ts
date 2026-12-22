@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import { withTenant, type TenantContext } from '@/lib/db';
 import { objectStore, certificateStorageIsDurable } from '@/lib/storage';
 import { renderCertificate, certificateReference } from '@/lib/certificate';
+import { readEmbeddableImage } from '@/lib/logo-store';
 
 /**
  * Issuing a certificate.
@@ -112,6 +113,21 @@ type InspectionRow = {
      Examination". Read with a lateral join in the same SELECT rather than a
      round trip: the box is on the form and a gap in it looks like an omission. */
   previous_examined_at: Date | null;
+  /* --- the premises the examiner recorded (migration 021) ----------------- */
+  premises_name: string | null;
+  premises_address: string | null;
+  /* --- the two certificate logos and the approving signature ------------- */
+  certificate_logo_key: string | null;
+  certificate_logo_mime: string | null;
+  leea_logo_key: string | null;
+  leea_logo_mime: string | null;
+  /* The signature of the person APPROVING this certificate, which is the
+     administrator pressing Approve — not the examiner who carried out the
+     examination. The form has two name boxes and they are different people:
+     "Name & Qualifications of person making this report" is the examiner,
+     "Name of person authenticating this report" is the approver. */
+  approver_signature_key: string | null;
+  approver_signature_mime: string | null;
 };
 
 export async function issueCertificate(
@@ -153,6 +169,11 @@ export async function issueCertificate(
               cu.address AS customer_address,
               o.name AS organisation_name,
               o.certificate_footer_json ->> 'address' AS organisation_address,
+              o.certificate_logo_key, o.certificate_logo_mime,
+              o.leea_logo_key, o.leea_logo_mime,
+              sig.signature_key  AS approver_signature_key,
+              sig.signature_mime AS approver_signature_mime,
+              i.premises_name, i.premises_address,
               u.name AS examiner_name, u.qualification AS examiner_qualification,
               cs.certificate_state,
               prev.examined_at AS previous_examined_at,
@@ -168,6 +189,9 @@ export async function issueCertificate(
          JOIN users u       ON u.id = i.examiner_id
          LEFT JOIN sites s  ON s.id = a.site_id
          JOIN inspection_certificate_state cs ON cs.inspection_id = i.id
+         /* The approver's signature, keyed on the acting user rather than on
+            the examiner — see the note on approver_signature_key. */
+         LEFT JOIN users sig ON sig.id = $2
          /* The previous examination of this asset: the one dated before this
             one, if any. LATERAL so it is one pass, and no composite index —
             the comparison is on dates already stored on the same asset. */
@@ -181,7 +205,7 @@ export async function issueCertificate(
             LIMIT 1
          ) prev ON true
         WHERE i.id = $1`,
-      [inspectionId]
+      [inspectionId, ctx.userId]
     );
     return rows[0] ?? null;
   });
@@ -211,6 +235,19 @@ export async function issueCertificate(
   }
 
   // ------------------------------------------------------ render + store ---
+  //
+  // The three images are read BEFORE the render, and each one is allowed to be
+  // absent. readEmbeddableImage() swallows every failure — a missing object, a
+  // store that is not configured, a key whose bytes no longer sniff as an
+  // image — and returns null, which makes the renderer draw the mark it drew
+  // before logos existed. A statutory report must not fail to issue because an
+  // image is missing; that is the whole reason the fallbacks are there.
+  const [certificateLogo, leeaLogo, signatureImage] = await Promise.all([
+    readEmbeddableImage(info.certificate_logo_key, info.certificate_logo_mime),
+    readEmbeddableImage(info.leea_logo_key, info.leea_logo_mime),
+    readEmbeddableImage(info.approver_signature_key, info.approver_signature_mime),
+  ]);
+
   const reference = certificateReference(info.id);
   const issuedAt = new Date();
 
@@ -229,6 +266,16 @@ export async function issueCertificate(
     location: info.site_name,
     siteName: info.site_name,
     siteAddress: info.site_address,
+    /* "Address of premises at which the examination was made" — what the
+       examiner recorded on the day, snapshotted onto the inspection. When it
+       is absent (every examination captured before migration 021) the renderer
+       falls back to the asset's site address, which is what it printed
+       before. */
+    premisesName: info.premises_name,
+    premisesAddress: info.premises_address,
+    certificateLogo,
+    leeaLogo,
+    signatureImage,
     examinationType: info.examination_type,
     examinedAt,
     nextDueAt: nextDue,

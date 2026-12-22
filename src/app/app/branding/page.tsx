@@ -3,6 +3,7 @@ import { requireAdmin, tenantOf } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
 import { staffNav } from '@/lib/nav';
 import { BrandingForm } from './form';
+import { CertificateLogos } from './logos';
 
 /**
  * The organisation's own branding — the white-label settings screen.
@@ -28,7 +29,9 @@ export default async function BrandingPage() {
               coalesce(certificate_header_json ->> 'line1', name) AS cert_line1,
               coalesce(certificate_header_json ->> 'report_prefix', '') AS report_prefix,
               coalesce(certificate_header_json ->> 'report_start', '')  AS report_start,
-              coalesce(certificate_footer_json ->> 'address', '')    AS cert_footer
+              coalesce(certificate_footer_json ->> 'address', '')    AS cert_footer,
+              certificate_logo_key IS NOT NULL AS has_certificate_logo,
+              leea_logo_key        IS NOT NULL AS has_leea_logo
          FROM organisations
         WHERE id = $1`,
       [user.organisationId]
@@ -44,6 +47,8 @@ export default async function BrandingPage() {
           report_prefix: string;
           report_start: string;
           cert_footer: string;
+          has_certificate_logo: boolean;
+          has_leea_logo: boolean;
         }
       | undefined;
   });
@@ -86,6 +91,14 @@ export default async function BrandingPage() {
           reportStart={row.report_start}
         />
       </div>
+
+      {/* The two logos the certificate prints. Administrator-only, like the
+          rest of this screen, and audited by the organisations_audit_logos
+          trigger from migration 021. */}
+      <CertificateLogos
+        hasCertificateLogo={row.has_certificate_logo}
+        hasLeeaLogo={row.has_leea_logo}
+      />
 
       {/* A live preview is worth more than a colour swatch: this is exactly
           what a pill and a button will look like in the tenant's brand. */}

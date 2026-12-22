@@ -89,6 +89,20 @@ export type CertificateInput = {
   location?: string | null;
   siteName?: string | null;
   siteAddress?: string | null;
+  /**
+   * "Address of premises at which the examination was made" as CHOSEN on the
+   * day — the snapshot written by the capture form, not the asset's site row.
+   *
+   * Asked for by Larkin, 22 Dec 2026: the premises box defaults to the asset's
+   * location with the customer's address, and the examiner may change it. What
+   * they typed is what is printed, and it is stored on the inspection so that
+   * correcting the address list later cannot rewrite a report already signed.
+   *
+   * `siteAddress` is still read as the fallback, so an inspection captured
+   * before this existed prints what it always printed.
+   */
+  premisesName?: string | null;
+  premisesAddress?: string | null;
   examinationType: string;
   examinedAt: Date;
   nextDueAt: Date;
@@ -114,6 +128,21 @@ export type CertificateInput = {
   certificateRef: string;
   issuedAt: Date;
   approvedByName: string;
+  /**
+   * The three images a report may embed, if the tenant has supplied them.
+   *
+   * All optional, and all absent-safe: with none of them the report still
+   * issues and prints the marks it drew before (a bordered LEEA box and the
+   * organisation's name in a lozenge). A statutory report that could not be
+   * issued because an image was missing would be a worse fault than a plain
+   * mark, so every one of these is allowed to be null.
+   *
+   * Bytes, not keys: this function knows nothing about storage. The caller
+   * (src/lib/issue.ts) reads the objects and hands the bytes over.
+   */
+  signatureImage?: { bytes: Uint8Array; mime: string } | null;
+  certificateLogo?: { bytes: Uint8Array; mime: string } | null;
+  leeaLogo?: { bytes: Uint8Array; mime: string } | null;
 };
 
 /* ------------------------------------------------------------------------- *
@@ -283,6 +312,68 @@ export async function renderCertificate(
   };
 
   /**
+   * Embed one of the tenant's own images and fit it, aspect-preserved, inside a
+   * box.
+   *
+   * Returns true when something was drawn, false when there was nothing usable
+   * — and the caller then prints its drawn fallback mark. Every failure here is
+   * silent on purpose: a certificate must still issue if the object store is
+   * unreachable (the bytes were read before this was called, so what reaches
+   * here is already in memory), if the file is not a format pdf-lib can embed,
+   * or if the tenant has not uploaded one.
+   *
+   * Fitting is `contain`, never `cover`: a logo cropped to a square loses the
+   * ends of the wordmark, which is the same reason the side-rail logo in
+   * Shell.tsx uses contain.
+   */
+  const placeImage = async (
+    img: { bytes: Uint8Array; mime: string } | null | undefined,
+    box: { x: number; yTop: number; w: number; h: number; valign?: 'top' | 'middle' | 'bottom' },
+    altFallback: () => void
+  ): Promise<void> => {
+    if (!img || img.bytes.length === 0) {
+      altFallback();
+      return;
+    }
+
+    let embedded: Awaited<ReturnType<typeof doc.embedPng>> | null = null;
+    try {
+      embedded =
+        img.mime === 'image/png'
+          ? await doc.embedPng(img.bytes)
+          : await doc.embedJpg(img.bytes);
+    } catch {
+      embedded = null;
+    }
+    if (!embedded) {
+      altFallback();
+      return;
+    }
+
+    const iw = embedded.width;
+    const ih = embedded.height;
+    if (!iw || !ih) {
+      altFallback();
+      return;
+    }
+
+    const scale = Math.min(box.w / iw, box.h / ih);
+    const w = iw * scale;
+    const h = ih * scale;
+    const x = box.x + (box.w - w) / 2;
+    // `yTop` is measured from the top of the page, like everything else here;
+    // drawImage wants the bottom-left corner from the bottom of the page.
+    const topFromTop =
+      box.valign === 'top'
+        ? box.yTop
+        : box.valign === 'bottom'
+          ? box.yTop + (box.h - h)
+          : box.yTop + (box.h - h) / 2;
+
+    page.drawImage(embedded, { x, y: ry(topFromTop + h), width: w, height: h });
+  };
+
+  /**
    * One box of the form: its label at the top, then the value under it.
    * `value` may be an array to force a line break (addresses, "Asset Serial No:").
    */
@@ -339,22 +430,42 @@ export async function renderCertificate(
 
   /* ---- header ---------------------------------------------------------- */
 
-  // Left: the LEEA Full Member mark. Drawn rather than embedded — a logo asset
-  // is a per-tenant thing and this must not fail to render if it is missing.
-  page.drawRectangle({
-    x: 60,
-    y: ry(66),
-    width: 56,
-    height: 32,
-    borderWidth: 0.8,
-    borderColor: ruleCol,
-  });
-  put('LEEA', 88, ry(56), 15, { bold: true, align: 'center', color: rgb(0.05, 0.16, 0.42) });
-  put('Full Member', 88, ry(74), 6.4, { align: 'center' });
+  // Left: the LEEA Full Member mark.
+  //
+  // Larkin, 22 Dec 2026: "LEEA logo and Larkin Logo on certificates should be
+  // uploadable somewhere as they are not as they should look." Until now this
+  // was DRAWN — a rectangle and the word LEEA in navy — because there was no
+  // asset to draw it from. The organisation's own uploaded image now goes here,
+  // and the drawn box is the fallback for a tenant that has not uploaded one.
+  await placeImage(
+    input.leeaLogo,
+    { x: 56, yTop: 8, w: 64, h: 44, valign: 'middle' },
+    () => {
+      page.drawRectangle({
+        x: 60,
+        y: ry(66),
+        width: 56,
+        height: 32,
+        borderWidth: 0.8,
+        borderColor: ruleCol,
+      });
+      put('LEEA', 88, ry(56), 15, {
+        bold: true,
+        align: 'center',
+        color: rgb(0.05, 0.16, 0.42),
+      });
+      put('Full Member', 88, ry(74), 6.4, { align: 'center' });
+    }
+  );
 
-  // Right: the brand pill, the strapline and the telephone number. On the
-  // reference these are a red lozenge containing the company name; here the
-  // tenant's own name goes in the pill so a white-label install reads right.
+  // Right: the organisation's certificate logo — the company mark.
+  //
+  // Where a logo has been uploaded it is THE mark, and the drawn red lozenge
+  // and the strapline line are dropped: the uploaded artwork is the artwork,
+  // and printing a lozenge around it (or a strapline under it) would be
+  // second-guessing what the tenant chose. With no logo the certificate prints
+  // what it always printed — the name fitted into the lozenge and the strapline
+  // beneath it.
   //
   // The name is fitted to the lozenge rather than clipped: the reference says
   // "LARKIN" because that is the short trading name, and our organisation name
@@ -362,32 +473,40 @@ export async function renderCertificate(
   // fits gets two lines and the largest size that works, stepping down until it
   // does. A truncated company name on the face of a statutory report reads as a
   // system fault, not as a long name.
-  page.drawRectangle({ x: 447, y: ry(42), width: 130, height: 30, color: red });
-  const pillW = 122;
-  const orgUpper = input.organisationName.toUpperCase();
-  let pillSize = 10.5;
-  let pillLines = wrap(orgUpper, pillW, pillSize, true);
-  while (pillLines.length > 2 && pillSize > 6.5) {
-    pillSize -= 0.5;
-    pillLines = wrap(orgUpper, pillW, pillSize, true);
-  }
-  if (pillLines.length > 2) pillLines = [orgUpper];
-  {
-    // Vertically centre the one or two lines inside the 30pt lozenge.
-    const lineH = pillSize + 2;
-    const blockH = pillLines.length * lineH;
-    let py = ry(27) + blockH / 2 - lineH + pillSize * 0.82;
-    for (const line of pillLines) {
-      put(line, 512, py, pillSize, {
-        bold: true,
-        align: 'center',
-        color: rgb(1, 1, 1),
-        maxW: pillW,
-      });
-      py -= lineH;
+  await placeImage(
+    input.certificateLogo,
+    { x: 437, yTop: 6, w: 132, h: 40, valign: 'middle' },
+    () => {
+      page.drawRectangle({ x: 447, y: ry(42), width: 130, height: 30, color: red });
+      const pillW = 122;
+      const orgUpper = input.organisationName.toUpperCase();
+      let pillSize = 10.5;
+      let pillLines = wrap(orgUpper, pillW, pillSize, true);
+      while (pillLines.length > 2 && pillSize > 6.5) {
+        pillSize -= 0.5;
+        pillLines = wrap(orgUpper, pillW, pillSize, true);
+      }
+      if (pillLines.length > 2) pillLines = [orgUpper];
+      {
+        // Vertically centre the one or two lines inside the 30pt lozenge.
+        const lineH = pillSize + 2;
+        const blockH = pillLines.length * lineH;
+        let py = ry(27) + blockH / 2 - lineH + pillSize * 0.82;
+        for (const line of pillLines) {
+          put(line, 512, py, pillSize, {
+            bold: true,
+            align: 'center',
+            color: rgb(1, 1, 1),
+            maxW: pillW,
+          });
+          py -= lineH;
+        }
+      }
     }
+  );
+  if (!input.certificateLogo) {
+    put('ENGINEERED SOLUTIONS PARTNER', 577, ry(52), 6.4, { align: 'right' });
   }
-  put('ENGINEERED SOLUTIONS PARTNER', 577, ry(52), 6.4, { align: 'right' });
 
   // Title and the regulation reference, centred.
   put('Report of Thorough Examination', PAGE_W / 2, ry(102), 20, {
@@ -476,10 +595,10 @@ export async function renderCertificate(
     { valueSize: 8.8 }
   );
 
-  const premises =
-    input.siteAddress && input.siteAddress.trim()
-      ? input.siteAddress.split('\n')
-      : [input.siteName || input.location || ''];
+  const premisesRaw = (input.premisesAddress ?? '').trim() || (input.siteAddress ?? '').trim();
+  const premises = premisesRaw
+    ? premisesRaw.split('\n')
+    : [input.premisesName || input.siteName || input.location || ''];
 
   cell(
     227.8,
@@ -533,10 +652,27 @@ export async function renderCertificate(
     }
 
     // --- the two identification fields, always last ---------------------
-    rows.push({ text: 'Asset ID Ref:', size: 7.6, bold: false, lh: 11 });
-    rows.push({ text: '__TAG__', size: 9.4, bold: true, lh: 11 });
-    rows.push({ text: 'Asset Serial No:', size: 7.6, bold: false, lh: 11 });
-    rows.push({ text: '__SERIAL__', size: 9.4, bold: true, lh: 11 });
+    //
+    // The value sits on the SAME BASELINE as its label, immediately after it —
+    // label, colon, one space, value. Larkin, 22 Dec 2026: "Asset Serial No on
+    // certificate should have : and space after it before the data." So the
+    // offset is MEASURED from the label as printed rather than guessed at — a
+    // fixed x is how "Asset Serial No:" ended up printed on top of the number
+    // in the first place, and a longer label would do it again.
+    const ID_LABEL_SIZE = 7.6;
+    const ID_VALUE_SIZE = 9.4;
+    const idField = (label: string): { label: string; valueAt: number } => {
+      // + a real space, not a gap: the label already ends with its colon.
+      const w = font.widthOfTextAtSize(`${label} `, ID_LABEL_SIZE);
+      return { label, valueAt: L + 4 + w };
+    };
+    const tagField = idField('Asset ID Ref:');
+    const serialField = idField('Asset Serial No:');
+
+    rows.push({ text: tagField.label, size: ID_LABEL_SIZE, bold: false, lh: 11 });
+    rows.push({ text: '__TAG__', size: ID_VALUE_SIZE, bold: true, lh: 11 });
+    rows.push({ text: serialField.label, size: ID_LABEL_SIZE, bold: false, lh: 11 });
+    rows.push({ text: '__SERIAL__', size: ID_VALUE_SIZE, bold: true, lh: 11 });
 
     // --- measure, then scale to fit -------------------------------------
     const wantH = rows.reduce((a, r) => a + r.lh, 0);
@@ -547,19 +683,16 @@ export async function renderCertificate(
     for (const r of rows) {
       if (cursor - r.size * k > BOX_BOT + 2) break; // never spill past the box
       if (r.text === '__TAG__') {
-        // The tag prints beside its label, on the same line as the label was
-        // just drawn: the label is the previous row, so reach forward on that
-        // baseline rather than starting a new one.
-        put(input.assetTag, L + 52, ry(cursor - 11 * k), 9.4 * k, {
+        put(input.assetTag, tagField.valueAt, ry(cursor - 11 * k), ID_VALUE_SIZE * k, {
           bold: true,
-          maxW: innerW - 48,
+          maxW: 227.8 - 4 - tagField.valueAt,
         });
         continue;
       }
       if (r.text === '__SERIAL__') {
-        put(input.serialNumber || '', L + 56, ry(cursor - 11 * k), 9.4 * k, {
+        put(input.serialNumber || '', serialField.valueAt, ry(cursor - 11 * k), ID_VALUE_SIZE * k, {
           bold: true,
-          maxW: innerW - 52,
+          maxW: 227.8 - 4 - serialField.valueAt,
         });
         continue;
       }
@@ -735,16 +868,43 @@ export async function renderCertificate(
   hline(191.8, 347.6, 671.6);
   put(input.approvedByName, 196, ry(619.9 + 26), 9.4, { bold: true, maxW: 148 });
   put('Signature:', 196, ry(671.6 + 12), 7.6);
-  // The signature itself is the approving administrator's act, recorded in
-  // inspection_reviews and the audit trail. This box is left for the wet
-  // signature on the printed copy — drawing a script mark here would be
-  // asserting someone signed something they did not.
-  page.drawLine({
-    start: { x: 240, y: ry(700) },
-    end: { x: 342, y: ry(700) },
-    thickness: 0.6,
-    color: rgb(0.75, 0.75, 0.75),
-  });
+  // THE SIGNATURE.
+  //
+  // Larkin, 22 Dec 2026: "a signature ... to be saved and used when approving
+  // certificates in the signature area." The approving administrator's own
+  // uploaded or drawn signature is embedded here, in the box the form provides
+  // for it.
+  //
+  // Where there is none — nobody has set one, or the object could not be read —
+  // the box keeps the faint ruled line it has always had, which is the space
+  // for a wet signature on the printed copy. Drawing a script mark instead
+  // would be asserting that somebody signed something; the only mark that goes
+  // in this box is one its owner supplied.
+  //
+  // The image goes to the right of the "Signature:" label, in the space between
+  // the sub-rule at 671.6 and the bottom of the box at 706.3 — 30pt of height
+  // and 150pt of width, which fits a signature at a readable size.
+  if (input.signatureImage) {
+    await placeImage(
+      input.signatureImage,
+      { x: 240, yTop: 672.6, w: 104, h: 30, valign: 'middle' },
+      () => {
+        page.drawLine({
+          start: { x: 240, y: ry(700) },
+          end: { x: 342, y: ry(700) },
+          thickness: 0.6,
+          color: rgb(0.75, 0.75, 0.75),
+        });
+      }
+    );
+  } else {
+    page.drawLine({
+      start: { x: 240, y: ry(700) },
+      end: { x: 342, y: ry(700) },
+      thickness: 0.6,
+      color: rgb(0.75, 0.75, 0.75),
+    });
+  }
 
   cell(
     347.6,

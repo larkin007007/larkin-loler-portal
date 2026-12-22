@@ -131,6 +131,10 @@ export async function runSync(): Promise<SyncProgress> {
         nextDueAt: d.nextDueAt,
         capturedAt: d.capturedAt,
         formData: d.formData,
+        premisesName: d.premisesName ?? null,
+        premisesAddress: d.premisesAddress ?? null,
+        reportAnswers: d.reportAnswers ?? null,
+        testsCarriedOut: d.testsCarriedOut ?? null,
         serverVersion: d.serverVersion,
       });
 

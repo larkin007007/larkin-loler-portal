@@ -77,6 +77,14 @@ export function UserMenu({
             </div>
           </div>
           <Link
+            href="/account/signature"
+            role="menuitem"
+            className="usermenu-item"
+            onClick={() => setOpen(false)}
+          >
+            Your signature
+          </Link>
+          <Link
             href="/account/appearance"
             role="menuitem"
             className="usermenu-item"

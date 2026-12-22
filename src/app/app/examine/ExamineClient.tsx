@@ -7,7 +7,7 @@ import {
   type CachedAsset,
   type DraftInspection,
 } from '@/lib/offline/db.client';
-import { fetchAssetCache, fetchExamTypes, fetchWorkQueue, type QueuedAsset } from './sync-actions';
+import { fetchAssetCache, fetchExamTypes, fetchWorkQueue, fetchPremisesAddresses, type QueuedAsset, type PremisesAddress } from './sync-actions';
 import { LabelPrintButton } from '@/components/LabelPrint';
 import { processPhoto, humanBytes } from '@/lib/offline/photo.client';
 import { runSync, countPending, startSyncLoop } from '@/lib/offline/sync.client';
@@ -88,6 +88,30 @@ export function ExamineClient({
   const [examinationType, setExaminationType] = useState(FALLBACK_EXAM_TYPES[1].code);
   const [result, setResult] = useState<'' | 'pass' | 'pass_defects' | 'fail'>('');
   const [notes, setNotes] = useState<FieldValue>('');
+
+  // ---- the six answers the report prints --------------------------------
+  //
+  // Larkin, 22 Dec 2026: "Is this the first examination after installation or
+  // assembly at a new site or location? - this needs to be changeable during
+  // test although default to No. upon yes additional question ... with answer
+  // options Yes / No. again during test the following need to be adjustable
+  // with defaults as shown currently".
+  //
+  // These are REPORT CONTENT, not examiner opinion: they are printed verbatim
+  // in the boxes of a statutory form. So they are form fields with defaults,
+  // not computed values — and the defaults are the ordinary case, which is the
+  // case the sample report showed.
+  const [firstAfterInstall, setFirstAfterInstall] = useState<'YES' | 'NO'>('NO');
+  const [installedCorrectly, setInstalledCorrectly] = useState<'YES' | 'NO'>('YES');
+  const [defectText, setDefectText] = useState('NONE');
+  const [dangerText, setDangerText] = useState('N/A');
+  const [repairText, setRepairText] = useState('N/A');
+  const [testsText, setTestsText] = useState('NONE');
+
+  // ---- the premises address ---------------------------------------------
+  const [premisesList, setPremisesList] = useState<PremisesAddress[]>([]);
+  const [premisesDirty, setPremisesDirty] = useState(false);
+  const [premisesText, setPremisesText] = useState('');
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [photoCount, setPhotoCount] = useState(0);
@@ -115,6 +139,34 @@ export function ExamineClient({
     () => assets.find((a) => a.id === assetId) ?? null,
     [assets, assetId]
   );
+
+  /**
+   * THE DEFAULT "Address of premises at which the examination was made".
+   *
+   * Larkin, 22 Dec 2026: "Address of premises needs to be default to location of
+   * the asset with the address of the customer and an option to change this".
+   *
+   * So: the asset's own site name (where the machine is) followed by the
+   * customer's address (their postal address, which is the address a report
+   * quotes). Where the asset has no site on file, the customer's address alone
+   * — a report with a blank premises box is a report an inspector asks about,
+   * and the customer's address is at least a real place.
+   */
+  const defaultPremises = useMemo(() => {
+    const a = selectedAsset;
+    if (!a) return '';
+    const head = (a.siteName ?? '').trim();
+    const body = ((a.siteAddress ?? a.customerAddress) ?? '').trim();
+    if (head && body && !body.toLowerCase().includes(head.toLowerCase())) {
+      return `${head}\n${body}`;
+    }
+    return body || head;
+  }, [selectedAsset]);
+
+  // The field shows what the examiner typed; until they type, it shows the
+  // default. `premisesDirty` is what makes that distinction — a default that
+  // silently overwrites an edit would be worse than no default at all.
+  const premisesValue = premisesDirty ? premisesText : defaultPremises;
 
   /**
    * The examination type currently chosen, looked up in the list.
@@ -207,6 +259,23 @@ export function ExamineClient({
         // should see — an empty queue simply means "pick the asset yourself",
         // which is what this screen did before there was a queue.
         try {
+          // THE PREMISES ADDRESS LIST
+          //
+          // Cached beside the register so the picker on the capture form fills
+          // with no signal. Failure here is silent: an empty list simply means
+          // the examiner types the address, which is what they did before the
+          // list existed.
+          const pa = await fetchPremisesAddresses();
+          await db.premises!.clear();
+          await db.premises!.bulkPut(
+            pa.map((x) => ({ ...x, cachedAt: new Date().toISOString() }))
+          );
+          if (!cancelled) setPremisesList(pa);
+        } catch {
+          // offline, or the migration is not applied yet: the cache stands.
+        }
+
+        try {
           const q = await fetchWorkQueue();
           queueCache = q;
           await db.queue.clear();
@@ -249,6 +318,24 @@ export function ExamineClient({
         setExaminationType(d.examinationType || FALLBACK_EXAM_TYPES[1].code);
         setResult((d.result as typeof result) || '');
         setNotes(String(d.formData?.notes ?? ''));
+        // Restore the six answers and the premises too, so a reloaded draft is
+        // the same examination the examiner left.
+        setDefectText(String(d.formData?.defects ?? 'NONE'));
+        setDangerText(String(d.formData?.defectCouldBecomeDanger ?? 'N/A'));
+        setRepairText(String(d.formData?.repairRequired ?? 'N/A'));
+        setTestsText(String(d.testsCarriedOut ?? d.formData?.testsCarriedOut ?? 'NONE'));
+        setFirstAfterInstall(
+          (d.reportAnswers?.first_after_install as 'YES' | 'NO') === 'YES'
+            ? 'YES'
+            : 'NO'
+        );
+        setInstalledCorrectly(
+          (d.reportAnswers?.installed_correctly as 'YES' | 'NO') === 'NO' ? 'NO' : 'YES'
+        );
+        if (d.premisesAddress) {
+          setPremisesText(d.premisesAddress);
+          setPremisesDirty(true);
+        }
         setSavedAt(d.deviceUpdatedAt);
         setPhotoCount(
           await db.photos.where('draftClientUuid').equals(d.clientUuid).count()
@@ -333,7 +420,7 @@ export function ExamineClient({
           examinedAt: patch.examinedAt ?? existing?.examinedAt ?? now,
           nextDueAt: patch.nextDueAt ?? existing?.nextDueAt ?? '',
           capturedAt: existing?.capturedAt ?? null,
-          formData: patch.formData ?? { notes },
+          formData: { ...(existing?.formData ?? {}), ...(patch.formData ?? {}), notes },
           deviceUpdatedAt: now,
           serverVersion: existing?.serverVersion ?? null,
           status: existing?.status === 'synced' ? 'synced' : 'editing',
@@ -354,6 +441,10 @@ export function ExamineClient({
   // ---- actions -----------------------------------------------------------
   function chooseAsset(id: string) {
     setAssetId(id);
+    // A different asset is a different yard: the premises default has to follow
+    // it, so an edit made for the last machine does not travel to this one.
+    setPremisesDirty(false);
+    setPremisesText('');
     const a = assets.find((x) => x.id === id);
     autosave({
       assetId: id,
@@ -431,7 +522,19 @@ export function ExamineClient({
       // has since been edited.
       intervalMonths: selectedType?.defaultIntervalMonths ?? null,
       capturedAt: now,
-      formData: { notes },
+      formData: { ...(existing?.formData ?? {}), notes },
+      premisesName: premisesValue.split('\n')[0]?.trim() || null,
+      premisesAddress: premisesValue.trim() || null,
+      // The four answers the report prints about the interval and the scheme
+      // come from the chosen examination type, plus the two new ones the
+      // examiner answered on the form.
+      reportAnswers: {
+        ...(selectedType?.answers ?? {}),
+        first_after_install: firstAfterInstall,
+        installed_correctly:
+          firstAfterInstall === 'YES' ? installedCorrectly : 'N/A',
+      },
+      testsCarriedOut: testsText.trim() || 'NONE',
       deviceUpdatedAt: now,
       serverVersion: existing?.serverVersion ?? null,
       status: 'ready',
@@ -464,6 +567,19 @@ export function ExamineClient({
     setPhotoCount(0);
     setLastPhotoInfo(null);
     setSavedAt(null);
+    // Back to the defaults for the next asset: the four defect rows and the
+    // first-examination question are about ONE machine, and a "NONE" carried
+    // over a defect finding from the last one would be a false statement on a
+    // statutory report. The premises default follows the new asset by itself
+    // (chooseAsset below clears the dirty flag).
+    setDefectText('NONE');
+    setDangerText('N/A');
+    setRepairText('N/A');
+    setTestsText('NONE');
+    setFirstAfterInstall('NO');
+    setInstalledCorrectly('YES');
+    setPremisesDirty(false);
+    setPremisesText('');
 
     if (next) {
       // Straight in. No dialog, no "continue" button: the queue is the plan and
@@ -800,6 +916,225 @@ export function ExamineClient({
           ))}
         </div>
       </div>
+
+      {/* ---- the report's own answers -----------------------------------
+
+          Larkin, 22 Dec 2026: the first-examination question "needs to be
+          changeable during test although default to No. upon yes additional
+          question ... with answer options Yes / No". These are printed in the
+          boxes of the statutory form, so they are fields on the form rather
+          than something derived and hidden — the examiner is the one who knows
+          whether the machine was just installed. */}
+      <section className="card" style={{ padding: 16, marginBottom: 18 }}>
+        <div className="eyebrow" style={{ marginBottom: 10 }}>
+          Report answers
+        </div>
+
+        <div className="field" style={{ marginBottom: 14 }}>
+          <label htmlFor="first-install">
+            Is this the first examination after installation or assembly at a
+            new site or location?
+          </label>
+          <select
+            id="first-install"
+            value={firstAfterInstall}
+            onChange={(e) => {
+              const v = e.target.value as 'YES' | 'NO';
+              setFirstAfterInstall(v);
+              autosave({
+                formData: {
+                  first_after_install: v,
+                  installed_correctly: v === 'YES' ? installedCorrectly : 'N/A',
+                },
+              });
+            }}
+            style={{ maxWidth: 200 }}
+          >
+            <option value="NO">No</option>
+            <option value="YES">Yes</option>
+          </select>
+        </div>
+
+        {/* Only asked when the answer above is YES — the form's own wording:
+            "If the answer to the above is YES has the equipment been installed
+            correctly?" */}
+        {firstAfterInstall === 'YES' && (
+          <div className="field" style={{ marginBottom: 14 }}>
+            <label htmlFor="installed-correct">
+              Has the equipment been installed correctly?
+            </label>
+            <select
+              id="installed-correct"
+              value={installedCorrectly}
+              onChange={(e) => {
+                const v = e.target.value as 'YES' | 'NO';
+                setInstalledCorrectly(v);
+                autosave({ formData: { installed_correctly: v } });
+              }}
+              style={{ maxWidth: 200 }}
+            >
+              <option value="YES">Yes</option>
+              <option value="NO">No</option>
+            </select>
+          </div>
+        )}
+      </section>
+
+      {/* ---- the four defect and test rows ------------------------------ */}
+      <section className="card" style={{ padding: 16, marginBottom: 18 }}>
+        <div className="eyebrow" style={{ marginBottom: 10 }}>
+          Defects and tests
+        </div>
+        <p className="muted" style={{ marginTop: 0, marginBottom: 14, fontSize: 12.5 }}>
+          The defaults are what the form expects of a clean examination. Change
+          them only where the box would say something else.
+        </p>
+
+        <div className="field" style={{ marginBottom: 14 }}>
+          <label htmlFor="defect-text">
+            Identification of any part found to have a defect which is or could
+            become a danger to persons and a description of the defect:
+          </label>
+          <textarea
+            id="defect-text"
+            rows={2}
+            value={defectText}
+            onChange={(e) => {
+              setDefectText(e.target.value);
+              autosave({ formData: { defects: e.target.value } });
+            }}
+          />
+        </div>
+
+        <div className="field" style={{ marginBottom: 14 }}>
+          <label htmlFor="danger-text">
+            Is the above a defect which is not yet but could become a danger to
+            persons: (If YES state the date by when)
+          </label>
+          <textarea
+            id="danger-text"
+            rows={2}
+            value={dangerText}
+            onChange={(e) => {
+              setDangerText(e.target.value);
+              autosave({ formData: { defectCouldBecomeDanger: e.target.value } });
+            }}
+          />
+        </div>
+
+        <div className="field" style={{ marginBottom: 14 }}>
+          <label htmlFor="repair-text">
+            Particulars of any repair, renewal or alteration required to remedy
+            the defect identified above:
+          </label>
+          <textarea
+            id="repair-text"
+            rows={2}
+            value={repairText}
+            onChange={(e) => {
+              setRepairText(e.target.value);
+              autosave({ formData: { repairRequired: e.target.value } });
+            }}
+          />
+        </div>
+
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label htmlFor="tests-text">
+            Particulars of any tests carried out as part of the examination.
+            (If None, state NONE)
+          </label>
+          <textarea
+            id="tests-text"
+            rows={2}
+            value={testsText}
+            onChange={(e) => {
+              setTestsText(e.target.value);
+              autosave({
+                formData: { testsCarriedOut: e.target.value },
+                testsCarriedOut: e.target.value,
+              });
+            }}
+          />
+        </div>
+      </section>
+
+      {/* ---- address of premises at which the examination was made ------
+
+          Larkin, 22 Dec 2026: "Address of premises needs to be default to
+          location of the asset with the address of the customer and an option
+          to change this - this would then allow typing of new address on a new
+          table with drop down of other addresses already typed for quick
+          selection." */}
+      <section className="card" style={{ padding: 16, marginBottom: 18 }}>
+        <div className="eyebrow" style={{ marginBottom: 10 }}>
+          Address of premises at which the examination was made
+        </div>
+
+        {premisesList.length > 0 && (
+          <div className="field" style={{ marginBottom: 12 }}>
+            <label htmlFor="premises-pick">Pick an address already used</label>
+            <select
+              id="premises-pick"
+              defaultValue=""
+              onChange={(e) => {
+                const chosen = premisesList.find((p) => p.id === e.target.value);
+                if (!chosen) return;
+                setPremisesText(chosen.address);
+                setPremisesDirty(true);
+                autosave({
+                  premisesName: chosen.name,
+                  premisesAddress: chosen.address,
+                });
+              }}
+            >
+              <option value="">— choose —</option>
+              {premisesList.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name ? `${p.name} — ` : ''}
+                  {p.address.split('\n')[0]}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <div className="field" style={{ marginBottom: 8 }}>
+          <label htmlFor="premises-address">Address</label>
+          <textarea
+            id="premises-address"
+            rows={4}
+            value={premisesValue}
+            onChange={(e) => {
+              setPremisesText(e.target.value);
+              setPremisesDirty(true);
+              autosave({
+                premisesName: e.target.value.split('\n')[0]?.trim() || null,
+                premisesAddress: e.target.value,
+              });
+            }}
+          />
+          <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+            {premisesDirty
+              ? 'This is what the certificate will print. A new address is remembered for next time.'
+              : 'Filled in from this asset’s location and the customer’s address. Type over it to change it.'}
+          </p>
+        </div>
+
+        {premisesDirty && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              setPremisesDirty(false);
+              setPremisesText('');
+              autosave({ premisesName: null, premisesAddress: null });
+            }}
+            style={{ fontSize: 13 }}
+          >
+            Use the asset’s location again
+          </button>
+        )}
+      </section>
 
       {/* ---- notes ---- */}
       <div className="field" style={{ marginBottom: 18 }}>
