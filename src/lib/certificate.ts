@@ -1,5 +1,14 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
+import {
+  makeKit,
+  PAGE_W,
+  PAGE_H,
+  ukSlashDate,
+  gbpDateTime,
+} from '@/lib/pdf-kit';
+import { reportType as lookupReportType, type ReportTypeId } from '@/lib/reports';
+import { addReportFormPages } from '@/lib/report-form';
 
 /**
  * The report of thorough examination.
@@ -149,45 +158,26 @@ export type CertificateInput = {
   signatureImage?: { bytes: Uint8Array; mime: string } | null;
   certificateLogo?: { bytes: Uint8Array; mime: string } | null;
   leeaLogo?: { bytes: Uint8Array; mime: string } | null;
+  /**
+   * WHICH REPORT TO PRINT — migration 022.
+   *
+   * Larkin, 22 Dec 2026: "New examination types - select report type. We
+   * current only have LOLER report type. New ones to be added I.E. FLT, Genie
+   * Hoist, TH (Telehandler) Excavator, MEWP". 'LOLER' (or absent) is the
+   * statutory Sitecert form this file has always drawn; the other four are the
+   * QC-LARK machine-specific forms in src/lib/report-form.ts.
+   */
+  reportTypeId?: string | null;
+  /** Answers to the report's own equipment fields, keyed by field key. */
+  reportFields?: Record<string, string | null | undefined> | null;
+  /** The ticks and comments against the checklist, keyed by item reference. */
+  reportChecks?: Record<string, { tick?: string; comment?: string }> | null;
 };
 
-/* ------------------------------------------------------------------------- *
- * Geometry. Measured off the reference form — see the note at the top.
- * ------------------------------------------------------------------------- */
-
-const PAGE_W = 612; // US Letter, points
-const PAGE_H = 792;
 const L = 52.4; // left edge of the grid
 const R = 557.0; // right edge
 const T = 146.0; // top rule of the grid (points from the top of the page)
 const B = 737.0; // bottom rule
-
-/** A horizontal rule's y, expressed the way pdf-lib wants it (from the bottom). */
-const ry = (fromTop: number) => PAGE_H - fromTop;
-
-/** dd/mm/yyyy — the form's own date format, and the UK statutory way. */
-function ukSlashDate(d: Date): string {
-  const f = new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    timeZone: 'Europe/London',
-  });
-  const parts = f.formatToParts(d);
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
-  return `${get('day')}/${get('month')}/${get('year')}`;
-}
-
-function gbpDateTime(d: Date): string {
-  return new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZone: 'Europe/London',
-  }).format(d);
-}
 
 /** A stored inspection id is the certificate's identity. */
 export function certificateReference(inspectionId: string): string {
@@ -213,6 +203,79 @@ export async function renderCertificate(
   const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
 
   const doc = await PDFDocument.create();
+
+  // -------------------------------------------------- which report to print ---
+  //
+  // The statutory Sitecert form is drawn below. The four machine-specific
+  // QC-LARK forms are a different page size with a different shape, and they
+  // draw themselves — src/lib/report-form.ts. This is the fork.
+  const rt = lookupReportType(input.reportTypeId);
+  if (rt.id !== 'LOLER') {
+    doc.setAuthor(input.organisationName);
+    doc.setSubject(
+      `LOLER 1998 regulation 9 thorough examination — ${input.assetTag} — ${rt.source}`
+    );
+    doc.setProducer('LOLER Portal');
+    doc.setCreator('LOLER Portal');
+    doc.setCreationDate(input.issuedAt);
+    doc.setModificationDate(input.issuedAt);
+
+    const f = (await doc.embedFont(StandardFonts.Helvetica)) as never;
+    const b = (await doc.embedFont(StandardFonts.HelveticaBold)) as never;
+
+    await addReportFormPages({
+      pdfDoc: doc as never,
+      font: f,
+      bold: b,
+      rgb,
+      input: {
+        type: rt,
+        organisationName: input.organisationName,
+        organisationAddress: input.organisationAddress,
+        customerName: input.customerName,
+        customerAddress: input.customerAddress,
+        assetTag: input.assetTag,
+        assetDescription: input.assetDescription,
+        manufacturer: input.manufacturer,
+        serialNumber: input.serialNumber,
+        swlKg: input.swlKg,
+        yearOfManufacture: input.yearOfManufacture,
+        premisesName: input.premisesName,
+        premisesAddress: input.premisesAddress,
+        reportNumber: input.reportNumber,
+        certificateRef: input.certificateRef,
+        examinedAt: input.examinedAt,
+        nextDueAt: input.nextDueAt,
+        previousExaminedAt: input.previousExaminedAt ?? null,
+        intervalMonths: input.intervalMonths ?? null,
+        result: input.result,
+        defects: input.defects,
+        repairRequired: input.repairRequired,
+        testsCarriedOut: input.testsCarriedOut,
+        fields: input.reportFields ?? null,
+        checks: input.reportChecks ?? null,
+        examinerName: input.examinerName,
+        examinerRef: input.examinerRef,
+        approvedByName: input.approvedByName,
+        issuedAt: input.issuedAt,
+        signatureImage: input.signatureImage,
+        certificateLogo: input.certificateLogo,
+        leeaLogo: input.leeaLogo,
+      },
+    });
+
+    const out = await doc.save();
+    const sha = createHash('sha256').update(out).digest('hex');
+    const safe = input.assetTag.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const rf = (input.reportNumber || input.certificateRef).replace(/[^a-zA-Z0-9._-]/g, '_');
+    return {
+      bytes: out,
+      sha256: sha,
+      filename: `report-${rt.id.toLowerCase()}-${safe}-${rf}.pdf`,
+      reference: input.certificateRef,
+    };
+  }
+
   doc.setTitle(`Report of Thorough Examination — ${input.assetTag}`);
   doc.setAuthor(input.organisationName);
   doc.setSubject(
@@ -230,276 +293,13 @@ export async function renderCertificate(
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
 
-  const ink = rgb(0.06, 0.06, 0.06);
-  const ruleCol = rgb(0.25, 0.25, 0.25);
-  const green = rgb(0.02, 0.44, 0.02);
-  const red = rgb(0.82, 0.0, 0.05);
-
-  /* ---- primitives ------------------------------------------------------ */
-
-  type Align = 'left' | 'center' | 'right';
-
-  const put = (
-    s: string,
-    x: number,
-    y: number,
-    size: number,
-    opts: { bold?: boolean; color?: typeof ink; align?: Align; maxW?: number } = {}
-  ) => {
-    const f: Font = opts.bold ? bold : font;
-    let str = s;
-    if (opts.maxW) {
-      // pdf-lib draws one line and clips nothing, so a long value would run out
-      // of its box. Shrink, then truncate with an ellipsis, the same way the
-      // label renderer does — a printed value must not cross a border.
-      const w = f.widthOfTextAtSize(str, size);
-      if (w > opts.maxW) {
-        const size2 = Math.max(size * 0.72, (size * opts.maxW) / w);
-        if (f.widthOfTextAtSize(str, size2) <= opts.maxW) {
-          size = size2;
-        } else {
-          let lo = 0;
-          let hi = str.length;
-          while (lo < hi) {
-            const mid = Math.ceil((lo + hi) / 2);
-            if (f.widthOfTextAtSize(str.slice(0, mid) + '…', size2) <= opts.maxW) {
-              lo = mid;
-            } else {
-              hi = mid - 1;
-            }
-          }
-          str = str.slice(0, lo).trimEnd() + '…';
-          size = size2;
-        }
-      }
-    }
-    const w = f.widthOfTextAtSize(str, size);
-    const dx = opts.align === 'center' ? -w / 2 : opts.align === 'right' ? -w : 0;
-    page.drawText(str, { x: x + dx, y, size, font: f, color: opts.color ?? ink });
-  };
-
-  /** Word-wrap to a width, returning the lines. Used for the long question labels. */
-  const wrap = (s: string, maxW: number, size: number, isBold = false): string[] => {
-    const f = isBold ? bold : font;
-    const out: string[] = [];
-    for (const para of s.split('\n')) {
-      const words = para.split(/\s+/).filter(Boolean);
-      let line = '';
-      for (const w of words) {
-        const attempt = line ? `${line} ${w}` : w;
-        if (f.widthOfTextAtSize(attempt, size) > maxW && line) {
-          out.push(line);
-          line = w;
-        } else {
-          line = attempt;
-        }
-      }
-      out.push(line);
-    }
-    return out;
-  };
-
-  const hline = (x1: number, x2: number, fromTop: number) => {
-    page.drawLine({
-      start: { x: x1, y: ry(fromTop) },
-      end: { x: x2, y: ry(fromTop) },
-      thickness: 0.8,
-      color: ruleCol,
-    });
-  };
-
-  const vline = (x: number, fromTop: number, toTop: number) => {
-    page.drawLine({
-      start: { x, y: ry(fromTop) },
-      end: { x, y: ry(toTop) },
-      thickness: 0.8,
-      color: ruleCol,
-    });
-  };
-
-  /**
-   * Embed one of the tenant's own images and fit it, aspect-preserved, inside a
-   * box.
-   *
-   * Returns true when something was drawn, false when there was nothing usable
-   * — and the caller then prints its drawn fallback mark. Every failure here is
-   * silent on purpose: a certificate must still issue if the object store is
-   * unreachable (the bytes were read before this was called, so what reaches
-   * here is already in memory), if the file is not a format pdf-lib can embed,
-   * or if the tenant has not uploaded one.
-   *
-   * Fitting is `contain`, never `cover`: a logo cropped to a square loses the
-   * ends of the wordmark, which is the same reason the side-rail logo in
-   * Shell.tsx uses contain.
-   */
-  const placeImage = async (
-    img: { bytes: Uint8Array; mime: string } | null | undefined,
-    box: { x: number; yTop: number; w: number; h: number; valign?: 'top' | 'middle' | 'bottom' },
-    altFallback: () => void
-  ): Promise<void> => {
-    if (!img || img.bytes.length === 0) {
-      altFallback();
-      return;
-    }
-
-    let embedded: Awaited<ReturnType<typeof doc.embedPng>> | null = null;
-    try {
-      embedded =
-        img.mime === 'image/png'
-          ? await doc.embedPng(img.bytes)
-          : await doc.embedJpg(img.bytes);
-    } catch {
-      embedded = null;
-    }
-    if (!embedded) {
-      altFallback();
-      return;
-    }
-
-    const iw = embedded.width;
-    const ih = embedded.height;
-    if (!iw || !ih) {
-      altFallback();
-      return;
-    }
-
-    const scale = Math.min(box.w / iw, box.h / ih);
-    const w = iw * scale;
-    const h = ih * scale;
-    const x = box.x + (box.w - w) / 2;
-    // `yTop` is measured from the top of the page, like everything else here;
-    // drawImage wants the bottom-left corner from the bottom of the page.
-    const topFromTop =
-      box.valign === 'top'
-        ? box.yTop
-        : box.valign === 'bottom'
-          ? box.yTop + (box.h - h)
-          : box.yTop + (box.h - h) / 2;
-
-    page.drawImage(embedded, { x, y: ry(topFromTop + h), width: w, height: h });
-  };
-
-  /**
-   * One box of the form: its label at the top, then the value under it.
-   * `value` may be an array to force a line break (addresses, "Asset Serial No:").
-   *
-   * A value line that is too long for the box is now WRAPPED rather than
-   * shrunk-then-truncated. Larkin, 22 Dec 2026: "addresses need to be wrapped to
-   * fit properly. Comma denotes new line!" — an address that ends in an ellipsis
-   * is a report that does not say where the machine was, and the certification
-   * box is a fixed size the text has to fit inside, not the other way round.
-   */
-  const cell = (
-    x1: number,
-    x2: number,
-    yTop: number,
-    yBot: number,
-    label: string | null,
-    value: string | string[] | null,
-    opts: {
-      labelSize?: number;
-      valueSize?: number;
-      valueBold?: boolean;
-      centre?: boolean;
-      labelCentre?: boolean;
-      pad?: number;
-      /** Set on the free-text boxes whose lines carry no punctuation — an
-       *  address typed as one long string with newlines still works either
-       *  way, but a comma-separated one only breaks where the commas are. */
-      wrapAtCommas?: boolean;
-    } = {}
-  ) => {
-    const pad = opts.pad ?? 4;
-    const ls = opts.labelSize ?? 7.6;
-    const vs = opts.valueSize ?? 9.4;
-    const innerW = x2 - x1 - pad * 2;
-    let yTopCursor = yTop + 10;
-
-    if (label) {
-      for (const line of wrap(label, innerW, ls)) {
-        put(line, opts.labelCentre ? (x1 + x2) / 2 : x1 + pad, ry(yTopCursor), ls, {
-          align: opts.labelCentre ? 'center' : 'left',
-          color: ink,
-        });
-        yTopCursor += ls + 1.6;
-      }
-    }
-
-    if (value) {
-      const raw = Array.isArray(value) ? value : [value];
-
-      // Wrap every value line to the width of the box. `wrap()` already splits
-      // on whitespace, which is where the breaks have to be for a postal
-      // address; a comma is handled by the caller turning one into a newline
-      // before it gets here (see addressLines()).
-      const lines: string[] = [];
-      for (const line of raw) {
-        if (!line) {
-          lines.push('');
-          continue;
-        }
-        for (const w of wrap(line, innerW, vs, opts.valueBold ?? false)) {
-          lines.push(w);
-        }
-      }
-
-      // Room left for the value, and how many lines it would need at this size.
-      // A address with six comma-parts in a box built for four would otherwise
-      // lose its last line off the bottom of the box — the `break` below breaks
-      // silently, which is a report with a postcode missing. So the value SHRINKS
-      // to fit instead, down to a floor of 60% where it stops being readable.
-      const startY = Math.max(yTopCursor + 3, yTop + 18);
-      const room = yBot - 2 - startY;
-      const need = lines.length * (vs + 1.5) - 1.5;
-      let size = vs;
-      if (need > room && need > 0) {
-        size = Math.max(vs * 0.6, (vs * room) / need);
-      }
-      const step = size + 1.5;
-
-      let cursor = startY;
-      for (const line of lines) {
-        if (!line) {
-          cursor += step;
-          continue;
-        }
-        if (cursor > yBot - 2) break;
-        put(line, opts.centre ? (x1 + x2) / 2 : x1 + pad, ry(cursor), size, {
-          bold: opts.valueBold ?? false,
-          align: opts.centre ? 'center' : 'left',
-          // No maxW: the line has already been wrapped to fit, and a maxW here
-          // would shrink a line that is exactly the right length.
-        });
-        cursor += step;
-      }
-    }
-  };
-
-  /**
-   * "Comma denotes new line" — Larkin, 22 Dec 2026.
-   *
-   * An address typed into one field as "Unit 7, Dockside Estate, Park Road,
-   * Barrow-in-Furness, LA14 4TL" is one long line that will not fit a column of
-   * the form. The commas are where the author meant the breaks to be, so they
-   * become line breaks. Existing newlines are kept as they are, so an address
-   * that already has the right shape is untouched.
-   *
-   * A comma is only turned into a break when there is more text after it: a
-   * trailing comma ("Unit 7,") is a typo, not a request for a blank line.
-   */
-  const addressLines = (s: string | null | undefined): string[] => {
-    const raw = (s ?? '').trim();
-    if (!raw) return [];
-    return raw
-      .split(/\r?\n/)
-      .flatMap((para) =>
-        para
-          .split(/,\s*/)
-          .map((part) => part.trim())
-          .filter(Boolean)
-          .map((part, i, arr) => (i < arr.length - 1 ? `${part},` : part))
-      );
-  };
+  // The drawing primitives — put / wrap / cell / addressLines / placeImage —
+  // are shared with the machine-specific report forms. See src/lib/pdf-kit.ts
+  // for why there is one copy of the wrapping rule and not two.
+  const kit = makeKit({ doc, page, font, bold, rgb, pageH: PAGE_H });
+  const { put, wrap, hline, vline, cell, addressLines, placeImage, ink, ruleCol, green, red } =
+    kit;
+  const ry = kit.ry;
 
   /* ---- header ---------------------------------------------------------- */
 

@@ -60,6 +60,7 @@ export default async function ExaminationTypesPage() {
       sort_order: number;
       is_active: boolean;
       answers_json: Record<string, string> | null;
+      report_type: string;
       uses: number;
     }>(
       // `uses` counts both the code and the label, because a row written before
@@ -67,7 +68,7 @@ export default async function ExaminationTypesPage() {
       // the code. Counting one of them would report "never used" for a type that
       // is quoted by every inspection in the register.
       `SELECT t.id, t.code, t.label, t.default_interval_months, t.sort_order,
-              t.is_active, t.answers_json,
+              t.is_active, t.answers_json, t.report_type,
               (SELECT count(*)::int FROM inspections i
                 WHERE i.organisation_id = t.organisation_id
                   AND (i.examination_type = t.code OR i.examination_type = t.label)) AS uses

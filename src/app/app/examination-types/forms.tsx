@@ -7,6 +7,7 @@ import {
   deleteExaminationType,
   type TypeState,
 } from './actions';
+import { REPORT_TYPES, reportType } from '@/lib/reports';
 
 const EMPTY: TypeState = {};
 
@@ -18,9 +19,57 @@ export type ExaminationType = {
   sort_order: number;
   is_active: boolean;
   answers_json: Record<string, string> | null;
+  /** Which report layout this type prints — see src/lib/reports.ts. */
+  report_type: string;
   /** how many inspections quote this code or label — 0 means it is safe to delete */
   uses: number;
 };
+
+/**
+ * Which report this examination type prints.
+ *
+ * Asked for by Larkin, 22 Dec 2026: "New examination types - select report
+ * type." Until today there was one layout, so this choice did not exist. The
+ * list is static — the report layouts are the forms Larkin sent (see
+ * src/lib/reports.ts) — and the description under the select says what the
+ * chosen form asks for so a person picking one can tell them apart.
+ */
+function ReportTypePicker({
+  id,
+  defaultValue,
+  disabled,
+}: {
+  id: string;
+  defaultValue?: string;
+  disabled?: boolean;
+}) {
+  const [v, setV] = useState(defaultValue ?? 'LOLER');
+  const chosen = reportType(v);
+  return (
+    <div className="field">
+      <label htmlFor={id}>Report type</label>
+      <select
+        id={id}
+        name="reportType"
+        value={v}
+        onChange={(e) => setV(e.target.value)}
+        disabled={disabled}
+      >
+        {REPORT_TYPES.map((r) => (
+          <option key={r.id} value={r.id}>
+            {r.name}
+          </option>
+        ))}
+      </select>
+      <span className="muted" style={{ fontSize: 11, display: 'block', marginTop: 4 }}>
+        {chosen.source}
+        {chosen.checklist.length > 0
+          ? ` · ${chosen.checklist.length} inspection points to tick during the examination`
+          : ' · the statutory form, with the four questions on it'}
+      </span>
+    </div>
+  );
+}
 
 function Message({ state }: { state: TypeState }) {
   if (state.error) {
@@ -163,6 +212,7 @@ export function CreateTypeForm({ nextOrder }: { nextOrder: number }) {
             defaultValue={nextOrder}
           />
         </div>
+        <ReportTypePicker id="et-report-type" disabled={pending} />
       </div>
 
       <div style={{ marginTop: 16 }}>
@@ -215,6 +265,8 @@ export function TypeRow({ t }: { t: ExaminationType }) {
             {t.default_interval_months === null
               ? 'no interval set'
               : `next due in ${t.default_interval_months} month${t.default_interval_months === 1 ? '' : 's'}`}
+            {' · '}
+            {reportType(t.report_type).source}
             {' · '}
             position {t.sort_order}
             {' · '}
@@ -285,6 +337,11 @@ export function TypeRow({ t }: { t: ExaminationType }) {
                   disabled={pending}
                 />
               </div>
+              <ReportTypePicker
+                id={`rt-${t.id}`}
+                defaultValue={t.report_type}
+                disabled={pending}
+              />
             </div>
 
             <div style={{ marginTop: 16 }}>

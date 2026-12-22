@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { requireStaff, tenantOf } from '@/lib/auth';
 import { withTenant } from '@/lib/db';
+import { isReportTypeId } from '@/lib/reports';
 
 /**
  * Examination types — add, change, remove.
@@ -51,6 +52,18 @@ function normaliseCode(input: string): string {
     .replace(/^_+|_+$/g, '')
     .slice(0, 40);
   return raw;
+}
+
+/**
+ * Which report layout this type prints (migration 022).
+ *
+ * An unknown or missing value falls back to the statutory LOLER report rather
+ * than an error: a typo in a form post must not leave a type that prints
+ * nothing, and LOLER is what every type printed before the choice existed.
+ */
+function reportTypeFrom(formData: FormData): string {
+  const v = String(formData.get('reportType') ?? '').trim();
+  return isReportTypeId(v) ? v : 'LOLER';
 }
 
 /** The answers a report of this type states. Stored on the row (see 020). */
@@ -110,8 +123,9 @@ export async function createExaminationType(
     await withTenant(tenantOf(user), async (c) => {
       await c.query(
         `INSERT INTO examination_types
-           (organisation_id, code, label, default_interval_months, sort_order, answers_json)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+           (organisation_id, code, label, default_interval_months, sort_order,
+            answers_json, report_type)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
         [
           user.organisationId,
           code,
@@ -119,6 +133,7 @@ export async function createExaminationType(
           months,
           Number.isFinite(sortOrder) ? Math.round(sortOrder) : 100,
           JSON.stringify(answersFrom(formData)),
+          reportTypeFrom(formData),
         ]
       );
       await c.query(
@@ -184,7 +199,8 @@ export async function updateExaminationType(
                 default_interval_months = $3,
                 sort_order = $4,
                 is_active = $5,
-                answers_json = $6::jsonb
+                answers_json = $6::jsonb,
+                report_type = $7
           WHERE id = $1`,
         [
           id,
@@ -193,6 +209,7 @@ export async function updateExaminationType(
           Number.isFinite(sortOrder) ? Math.round(sortOrder) : 100,
           active,
           JSON.stringify(answersFrom(formData)),
+          reportTypeFrom(formData),
         ]
       );
       if (rowCount === 0) throw Object.assign(new Error('not found'), { code: 'NF' });
@@ -204,7 +221,7 @@ export async function updateExaminationType(
           user.organisationId,
           user.userId,
           id,
-          `${label} · interval ${months === null ? 'unset' : `${months}m`} · ${active ? 'active' : 'inactive'}`,
+          `${label} · interval ${months === null ? 'unset' : `${months}m`} · report ${reportTypeFrom(formData)} · ${active ? 'active' : 'inactive'}`,
         ]
       );
     });
