@@ -69,12 +69,16 @@ export function ReportChecklist({
       <div
         style={{
           display: 'flex',
+          flexWrap: 'wrap',
+          gap: 4,
           justifyContent: 'space-between',
           alignItems: 'baseline',
           marginBottom: 10,
         }}
       >
-        <div className="eyebrow">{type.name} — inspection points</div>
+        <div className="eyebrow" style={{ flex: '1 1 100%' }}>
+          {type.name} — inspection points
+        </div>
         <div className="muted" style={{ fontSize: 12 }}>
           {answered} of {type.checklist.length} answered
         </div>
