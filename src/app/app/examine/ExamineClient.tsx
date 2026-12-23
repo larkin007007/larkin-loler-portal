@@ -9,6 +9,10 @@ import {
 } from '@/lib/offline/db.client';
 import { fetchAssetCache, fetchExamTypes, fetchWorkQueue, fetchPremisesAddresses, type QueuedAsset, type PremisesAddress } from './sync-actions';
 import { LabelPrintButton } from '@/components/LabelPrint';
+import { ReportChecklist, type ReportChecks } from './ReportChecklist';
+import { ReportFields } from './ReportFields';
+import { reportType } from '@/lib/reports';
+import type { ReportFieldValues } from './ReportFields';
 import { processPhoto, humanBytes } from '@/lib/offline/photo.client';
 import { runSync, countPending, startSyncLoop } from '@/lib/offline/sync.client';
 import {
@@ -108,6 +112,13 @@ export function ExamineClient({
   const [repairText, setRepairText] = useState('N/A');
   const [testsText, setTestsText] = useState('NONE');
 
+  // ---- the machine-specific report: ticks and equipment boxes ------------
+  //
+  // Larkin, 22 Dec 2026: "all to be input or tickable during examination".
+  // Empty until the examiner answers: nothing is pre-ticked.
+  const [reportChecks, setReportChecks] = useState<ReportChecks>({});
+  const [reportFields, setReportFields] = useState<ReportFieldValues>({});
+
   // ---- the premises address ---------------------------------------------
   const [premisesList, setPremisesList] = useState<PremisesAddress[]>([]);
   const [premisesDirty, setPremisesDirty] = useState(false);
@@ -182,6 +193,17 @@ export function ExamineClient({
       examTypes.find((t) => t.label === examinationType) ??
       null,
     [examTypes, examinationType]
+  );
+
+  /**
+   * Which report layout the chosen examination type prints. reportType()
+   * falls back to the statutory LOLER form, so a type cached before report
+   * types existed — or a type with no report_type — shows the checklist-free
+   * form it always did.
+   */
+  const activeReport = useMemo(
+    () => reportType(selectedType?.reportType ?? 'LOLER'),
+    [selectedType]
   );
 
   const saveTimer = useRef<number | null>(null);
@@ -324,6 +346,10 @@ export function ExamineClient({
         setDangerText(String(d.formData?.defectCouldBecomeDanger ?? 'N/A'));
         setRepairText(String(d.formData?.repairRequired ?? 'N/A'));
         setTestsText(String(d.testsCarriedOut ?? d.formData?.testsCarriedOut ?? 'NONE'));
+        // The machine-specific ticks and equipment boxes, so a reloaded draft
+        // is the same examination the examiner left.
+        setReportChecks((d.reportChecks ?? {}) as ReportChecks);
+        setReportFields((d.reportFields ?? {}) as ReportFieldValues);
         setFirstAfterInstall(
           (d.reportAnswers?.first_after_install as 'YES' | 'NO') === 'YES'
             ? 'YES'
@@ -421,6 +447,11 @@ export function ExamineClient({
           nextDueAt: patch.nextDueAt ?? existing?.nextDueAt ?? '',
           capturedAt: existing?.capturedAt ?? null,
           formData: { ...(existing?.formData ?? {}), ...(patch.formData ?? {}), notes },
+          // Carried through, not rebuilt: the ticks and equipment boxes are
+          // written by their own handlers, and a keystroke in the notes field
+          // must not drop them.
+          reportChecks: patch.reportChecks ?? existing?.reportChecks ?? null,
+          reportFields: patch.reportFields ?? existing?.reportFields ?? null,
           deviceUpdatedAt: now,
           serverVersion: existing?.serverVersion ?? null,
           status: existing?.status === 'synced' ? 'synced' : 'editing',
@@ -436,6 +467,51 @@ export function ExamineClient({
       }, 400);
     },
     [draftUuid, assetId, assets, examinationType, result, notes]
+  );
+
+  // ---- the machine-specific report: ticks and equipment boxes -------------
+  //
+  // Larkin, 22 Dec 2026: "for all the tick boxes must be manually pressed and
+  // comments to be written if required." So a tick is only ever set by a press,
+  // and a press on an already-set tick clears it — a mistap on a gloved thumb
+  // has to be undoable without a separate control.
+  const setCheckTick = useCallback(
+    (itemRef: string, tick: string) => {
+      setReportChecks((prev) => {
+        const next: ReportChecks = { ...prev, [itemRef]: { ...(prev[itemRef] ?? {}), tick } };
+        // Drop the row entirely when both parts are empty, so the count of
+        // answered points and the size of what is synced stay honest.
+        if (!next[itemRef].tick && !String(next[itemRef].comment ?? '').trim()) {
+          delete next[itemRef];
+        }
+        autosave({ reportChecks: next });
+        return next;
+      });
+    },
+    [autosave]
+  );
+
+  const setCheckComment = useCallback(
+    (itemRef: string, comment: string) => {
+      setReportChecks((prev) => {
+        const next: ReportChecks = { ...prev, [itemRef]: { ...(prev[itemRef] ?? {}), comment } };
+        if (!next[itemRef].tick && !comment.trim()) delete next[itemRef];
+        autosave({ reportChecks: next });
+        return next;
+      });
+    },
+    [autosave]
+  );
+
+  const setReportField = useCallback(
+    (key: string, value: string) => {
+      setReportFields((prev) => {
+        const next: ReportFieldValues = { ...prev, [key]: value };
+        autosave({ reportFields: next });
+        return next;
+      });
+    },
+    [autosave]
   );
 
   // ---- actions -----------------------------------------------------------
@@ -560,6 +636,16 @@ export function ExamineClient({
           firstAfterInstall === 'YES' ? installedCorrectly : 'N/A',
       },
       testsCarriedOut: testsText.trim() || 'NONE',
+      // The machine-specific checklist and equipment boxes. Left null for the
+      // statutory LOLER form, which has neither — a null is "no checklist",
+      // and the database constraint allows it.
+      reportChecks:
+        Object.keys(reportChecks).length > 0 ? reportChecks : null,
+      reportFields:
+        Object.keys(reportFields).filter((k) => String(reportFields[k] ?? '').trim() !== '')
+          .length > 0
+          ? reportFields
+          : null,
       deviceUpdatedAt: now,
       serverVersion: existing?.serverVersion ?? null,
       status: 'ready',
@@ -902,6 +988,36 @@ export function ExamineClient({
           ) : null}
         </select>
       </div>
+
+      {/* ---- the machine-specific report ----------------------------------
+          Larkin, 22 Dec 2026: the four QC-LARK forms are "all to be input or
+          tickable during examination". Shown only for a type that prints one:
+          the statutory LOLER form has no checklist and no equipment boxes, so
+          it gets nothing here. */}
+      {activeReport.checklist.length > 0 || activeReport.equipment.length > 0 ? (
+        <section className="card" style={{ padding: 16, marginBottom: 18 }}>
+          <ReportFields
+            type={activeReport}
+            values={reportFields}
+            onChange={setReportField}
+            defaults={{
+                    make: selectedAsset ? '' : '',
+            }}
+            disabled={false}
+          />
+        </section>
+      ) : null}
+
+      {activeReport.checklist.length > 0 ? (
+        <section className="card" style={{ padding: 16, marginBottom: 18 }}>
+          <ReportChecklist
+            type={activeReport}
+            checks={reportChecks}
+            onTick={setCheckTick}
+            onComment={setCheckComment}
+          />
+        </section>
+      ) : null}
 
       {/* ---- result: three large targets, gloved thumb ---- */}
       <div style={{ marginBottom: 18 }}>

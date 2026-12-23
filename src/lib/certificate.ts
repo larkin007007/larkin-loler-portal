@@ -98,6 +98,11 @@ export type CertificateInput = {
   assetDescription: string;
   manufacturer?: string | null;
   yearOfManufacture?: number | null;
+  /* the three plant attributes (migration 023) - only printed on the
+     machine-specific forms, which is the only place they are asked for */
+  model?: string | null;
+  mastConfiguration?: string | null;
+  reachMm?: number | null;
   serialNumber: string | null;
   swlKg: number | null;
   details?: string | null;
@@ -240,6 +245,9 @@ export async function renderCertificate(
         serialNumber: input.serialNumber,
         swlKg: input.swlKg,
         yearOfManufacture: input.yearOfManufacture,
+        model: input.model,
+        mastConfiguration: input.mastConfiguration,
+        reachMm: input.reachMm,
         premisesName: input.premisesName,
         premisesAddress: input.premisesAddress,
         reportNumber: input.reportNumber,

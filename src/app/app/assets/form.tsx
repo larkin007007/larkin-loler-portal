@@ -9,6 +9,7 @@ import {
   type AssetState,
 } from './actions';
 import { PhotoPicker } from './photo-picker';
+import { looksLikePlant } from '@/lib/plant';
 
 const EMPTY: AssetState = {};
 
@@ -58,6 +59,11 @@ export function CreateAssetForm({
   );
   const [submitting, startTransition] = useTransition();
   const [customerId, setCustomerId] = useState('');
+  // The two fields that decide whether this machine is plant, mirrored into
+  // state only so the three plant attributes below can appear and disappear as
+  // the class is typed. The values themselves still post from the inputs.
+  const [equipmentClass, setEquipmentClass] = useState('');
+  const [category, setCategory] = useState('');
   // The photograph is resized in the browser and then rides along in the same
   // submission as the asset, so one round trip records the kit and its picture.
   // The thumbnail travels with it — same bitmap, same moment, ~10 KB.
@@ -66,6 +72,7 @@ export function CreateAssetForm({
 
   const busy = pending || submitting;
   const visibleSites = sites.filter((s) => s.customer_id === customerId);
+  const isPlant = looksLikePlant(equipmentClass, category);
 
   // A file input cannot be given a File programmatically in a way that survives
   // every mobile browser, so the FormData is built here instead: the fields the
@@ -192,6 +199,8 @@ export function CreateAssetForm({
             name="category"
             disabled={busy}
             placeholder="e.g. lifting accessory"
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
           />
         </div>
 
@@ -202,6 +211,8 @@ export function CreateAssetForm({
             name="equipmentClass"
             disabled={busy}
             placeholder="e.g. FLT"
+            value={equipmentClass}
+            onChange={(e) => setEquipmentClass(e.target.value)}
           />
         </div>
 
@@ -228,6 +239,46 @@ export function CreateAssetForm({
             placeholder="e.g. 2019"
           />
         </div>
+
+        {/* THE THREE PLANT ATTRIBUTES (Larkin, 22 Dec 2026). Only offered when
+            the equipment class or category says this machine is plant — see
+            lib/plant.ts. They are attributes of the machine rather than of any
+            one examination, so the examiner does not retype them every visit. */}
+        {isPlant && (
+          <>
+            <div className="field">
+              <label htmlFor="a-model">Model (optional)</label>
+              <input
+                id="a-model"
+                name="model"
+                disabled={busy}
+                placeholder="e.g. 8FBE25"
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="a-mast">Mast configuration (optional)</label>
+              <input
+                id="a-mast"
+                name="mastConfiguration"
+                disabled={busy}
+                placeholder="e.g. 2-stage duplex"
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="a-reach">Reach, mm (optional)</label>
+              <input
+                id="a-reach"
+                name="reachMm"
+                type="number"
+                min={1}
+                disabled={busy}
+                placeholder="e.g. 4000"
+              />
+            </div>
+          </>
+        )}
       </div>
 
       {/* `details` and `notes` are long text, so they run full width under the
@@ -442,6 +493,10 @@ export function EditAssetForm({
     details: string | null;
     notes: string | null;
     site_id: string | null;
+    /* the three plant attributes (migration 023) */
+    model: string | null;
+    mast_configuration: string | null;
+    reach_mm: number | null;
   };
   sites: { id: string; name: string }[];
 }) {
@@ -450,6 +505,11 @@ export function EditAssetForm({
     EMPTY
   );
   const [open, setOpen] = useState(false);
+  // The class and category decide whether the plant attributes are offered, so
+  // they are mirrored here as the administrator edits them.
+  const [cls, setCls] = useState(asset.equipment_class ?? '');
+  const [cat, setCat] = useState(asset.category ?? '');
+  const isPlant = looksLikePlant(cls, cat);
 
   if (!open) {
     return (
@@ -546,6 +606,8 @@ export function EditAssetForm({
             name="category"
             defaultValue={asset.category ?? ''}
             disabled={pending}
+            value={cat}
+            onChange={(e) => setCat(e.target.value)}
           />
         </div>
         <div className="field">
@@ -555,6 +617,8 @@ export function EditAssetForm({
             name="equipmentClass"
             defaultValue={asset.equipment_class ?? ''}
             disabled={pending}
+            value={cls}
+            onChange={(e) => setCls(e.target.value)}
           />
         </div>
         <div className="field">
@@ -580,6 +644,41 @@ export function EditAssetForm({
             disabled={pending}
           />
         </div>
+        {/* The three plant attributes (migration 023). Same rule as the create
+            form: only offered for plant. */}
+        {isPlant && (
+          <>
+            <div className="field">
+              <label htmlFor="e-model">Model</label>
+              <input
+                id="e-model"
+                name="model"
+                defaultValue={asset.model ?? ''}
+                disabled={pending}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="e-mast">Mast configuration</label>
+              <input
+                id="e-mast"
+                name="mastConfiguration"
+                defaultValue={asset.mast_configuration ?? ''}
+                disabled={pending}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="e-reach">Reach (mm)</label>
+              <input
+                id="e-reach"
+                name="reachMm"
+                type="number"
+                min={1}
+                defaultValue={asset.reach_mm ?? ''}
+                disabled={pending}
+              />
+            </div>
+          </>
+        )}
       </div>
 
       <div className="field" style={{ marginTop: 14 }}>

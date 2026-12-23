@@ -53,6 +53,12 @@ export type ReportFormInput = {
   serialNumber?: string | null;
   swlKg?: number | null;
   yearOfManufacture?: number | null;
+  /** The three plant attributes held on the asset (migration 023). They fill
+   *  the matching boxes on the machine-specific forms so the examiner does not
+   *  retype what the register already knows; an answer typed on the day wins. */
+  model?: string | null;
+  mastConfiguration?: string | null;
+  reachMm?: number | null;
   premisesName?: string | null;
   premisesAddress?: string | null;
   reportNumber?: string | null;
@@ -349,11 +355,14 @@ export async function addReportFormPages(args: {
     // machine so an examiner does not type the serial number twice.
     const fallback: Record<string, string> = {
       make: input.manufacturer ?? '',
-      model: '',
+      model: input.model ?? '',
       serial: input.serialNumber ?? '',
       manuf_date: input.yearOfManufacture ? String(input.yearOfManufacture) : '',
       description: input.assetDescription,
       swl: input.swlKg ? `${input.swlKg}kg` : '',
+      // The 058 form's own extra boxes, from the asset (migration 023).
+      mast_config: input.mastConfiguration ?? '',
+      reach: input.reachMm ? `${input.reachMm}mm` : '',
     };
     const val = (key: string): string => {
       const v = fields[key];
@@ -554,22 +563,30 @@ export async function addReportFormPages(args: {
     const which = declarationFor(input.result);
     const startY = sTop + 32;
     const boxX = LEFT + 8;
+    const BOX = 7;
+    // The statement text is drawn on a baseline at `lineY`, so its glyphs
+    // occupy roughly lineY-5.2 .. lineY. The box is therefore centred on that:
+    // top at lineY-6.2, bottom at lineY+0.8. Previous code put the box top on
+    // the baseline, which printed every box floating above its own line of
+    // text — the "out of line" Larkin reported on the 058.
+    const boxTop = (lineY: number) => lineY - BOX + 0.8;
     for (let i = 0; i < DECLARATION_STATEMENTS.length; i++) {
       const lineY = startY + i * 10;
+      const bTop = boxTop(lineY);
       // The tick box.
       k.page.drawRectangle({
         x: boxX,
-        y: ry(lineY + 7),
-        width: 7,
-        height: 7,
+        y: ry(bTop + BOX),
+        width: BOX,
+        height: BOX,
         borderWidth: 0.6,
         borderColor: k.ruleCol,
       });
       if (i === which) {
-        // Drawn inside the 7pt box: the box spans fromTop lineY .. lineY+7, and
-        // tick() places its strokes from the top of the square it is given, so
-        // this sits 1.1pt down and ends 5.7pt down — inside the border.
-        k.tick(boxX + 0.95, lineY + 1.1, 5.4);
+        // Drawn inside the box: tick() lays its strokes from the top of the
+        // square it is given, so this sits 1.1pt in and ends 5.7pt in —
+        // inside the border.
+        k.tick(boxX + 0.95, bTop + 1.1, 5.4);
       }
       put(DECLARATION_STATEMENTS[i], boxX + 12, ry(lineY), 7.4, {
         maxW: GRID_W - 30,

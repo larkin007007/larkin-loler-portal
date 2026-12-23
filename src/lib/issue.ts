@@ -101,6 +101,10 @@ type InspectionRow = {
   asset_manufacturer: string | null;
   asset_year_of_manufacture: number | null;
   asset_details: string | null;
+  /* the three plant attributes (migration 023) */
+  model: string | null;
+  mast_configuration: string | null;
+  reach_mm: number | null;
   customer_address: string | null;
   site_address: string | null;
   organisation_address: string | null;
@@ -185,6 +189,7 @@ export async function issueCertificate(
               a.manufacturer AS asset_manufacturer,
               a.year_of_manufacture AS asset_year_of_manufacture,
               a.details AS asset_details,
+              a.model, a.mast_configuration, a.reach_mm,
               s.name AS site_name, s.address AS site_address,
               cu.name AS customer_name, cu.trading_name AS customer_trading_name,
               cu.address AS customer_address,
@@ -281,6 +286,9 @@ export async function issueCertificate(
     assetDescription: info.asset_description,
     manufacturer: info.asset_manufacturer,
     yearOfManufacture: info.asset_year_of_manufacture,
+    model: info.model,
+    mastConfiguration: info.mast_configuration,
+    reachMm: info.reach_mm,
     serialNumber: info.serial_number,
     swlKg: info.swl_kg,
     details: info.asset_details,

@@ -38,6 +38,13 @@ export type ExamType = {
   sortOrder: number;
   /** the four statutory yes/no answers this type asserts */
   answers: ExamAnswers;
+  /**
+   * Which report layout this type prints (migration 022). Optional because a
+   * type cached on a device before report types existed has no value — the
+   * screen then treats it as 'LOLER', the statutory form, which is what it
+   * printed before.
+   */
+  reportType?: string | null;
 };
 
 export type ExamAnswers = {

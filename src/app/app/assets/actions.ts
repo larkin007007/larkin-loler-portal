@@ -118,6 +118,20 @@ export async function createAsset(
   const yomRaw = String(formData.get('yearOfManufacture') ?? '').trim();
   const details = String(formData.get('details') ?? '').trim();
   const notes = String(formData.get('notes') ?? '').trim();
+  // The three plant attributes (migration 023, Larkin 22 Dec 2026). Only shown
+  // on the form for plant, so an absent value here is simply blank — an asset
+  // that is not plant posts none of these three.
+  const model = String(formData.get('model') ?? '').trim();
+  const mastConfiguration = String(formData.get('mastConfiguration') ?? '').trim();
+  const reachRaw = String(formData.get('reachMm') ?? '').trim();
+  let reachMm: number | null = null;
+  if (reachRaw) {
+    const n = Number(reachRaw);
+    if (!Number.isFinite(n) || n <= 0) {
+      return { error: 'Reach must be a positive number of millimetres.' };
+    }
+    reachMm = Math.round(n);
+  }
 
   if (!customerId) return { error: 'Choose the customer that owns this equipment.' };
   if (!assetTag) return { error: 'Enter the customer’s own asset tag.' };
@@ -186,8 +200,10 @@ export async function createAsset(
           `INSERT INTO assets (organisation_id, customer_id, site_id, asset_tag,
                                serial_number, description, category, swl_kg,
                                equipment_class, public_token,
-                               manufacturer, year_of_manufacture, details, notes)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                               manufacturer, year_of_manufacture, details, notes,
+                               model, mast_configuration, reach_mm)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                   $15, $16, $17)
            RETURNING id, public_token`,
           [
             user.organisationId,
@@ -204,6 +220,9 @@ export async function createAsset(
             yearOfManufacture,
             details || null,
             notes || null,
+            model || null,
+            mastConfiguration || null,
+            reachMm,
           ]
         );
         const row = rows[0] as { id: string; public_token: string };
@@ -418,6 +437,18 @@ export async function updateAsset(
   const swlRaw = String(formData.get('swlKg') ?? '').trim();
   const yomRaw = String(formData.get('yearOfManufacture') ?? '').trim();
   const siteIdRaw = String(formData.get('siteId') ?? '');
+  // The three plant attributes (migration 023).
+  const model = String(formData.get('model') ?? '').trim();
+  const mastConfiguration = String(formData.get('mastConfiguration') ?? '').trim();
+  const reachRaw = String(formData.get('reachMm') ?? '').trim();
+  let reachMm: number | null = null;
+  if (reachRaw) {
+    const n = Number(reachRaw);
+    if (!Number.isFinite(n) || n <= 0) {
+      return { error: 'Reach must be a positive number of millimetres.' };
+    }
+    reachMm = Math.round(n);
+  }
 
   if (!assetTag) return { error: 'Enter the customer’s own asset tag.' };
   if (assetTag.length > 64) return { error: 'The asset tag is too long (64 characters maximum).' };
@@ -482,6 +513,9 @@ export async function updateAsset(
                 details = $10,
                 notes = $11,
                 site_id = $12,
+                model = $13,
+                mast_configuration = $14,
+                reach_mm = $15,
                 updated_at = now()
           WHERE id = $1`,
         [
@@ -497,6 +531,9 @@ export async function updateAsset(
           details || null,
           notes || null,
           siteId,
+          model || null,
+          mastConfiguration || null,
+          reachMm,
         ]
       );
 

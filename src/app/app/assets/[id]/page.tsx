@@ -8,6 +8,7 @@ import { staffNav } from '@/lib/nav';
 import { publicUrl, shortCode, qrDataUrl } from '@/lib/labels';
 import { statusLabel, isDoNotUse } from '@/lib/status';
 import { visibilityLabel, visibilityTitle } from '@/lib/visibility';
+import { looksLikePlant } from '@/lib/plant';
 import { RotateTokenButton, AddPhotoForm, EditAssetForm } from '../form';
 import { LabelPrintButton } from '@/components/LabelPrint';
 
@@ -23,6 +24,10 @@ type Asset = {
   year_of_manufacture: number | null;
   details: string | null;
   notes: string | null;
+  /* the three plant attributes (migration 023) */
+  model: string | null;
+  mast_configuration: string | null;
+  reach_mm: number | null;
   status: string;
   public_token: string;
   last_examined_at: string | null;
@@ -68,6 +73,7 @@ export default async function AssetPage({
       `SELECT a.id, a.asset_tag, a.serial_number, a.description, a.category,
               a.equipment_class, a.swl_kg, a.status, a.public_token,
               a.manufacturer, a.year_of_manufacture, a.details, a.notes,
+              a.model, a.mast_configuration, a.reach_mm,
               a.site_id,
               to_char(a.last_examined_at,'DD Mon YYYY') AS last_examined_at,
               to_char(a.next_due_at,'DD Mon YYYY')       AS next_due_at,
@@ -356,6 +362,9 @@ export default async function AssetPage({
                 details: asset.details,
                 notes: asset.notes,
                 site_id: asset.site_id,
+                model: asset.model,
+                mast_configuration: asset.mast_configuration,
+                reach_mm: asset.reach_mm,
               }}
               sites={sites}
             />
@@ -383,6 +392,15 @@ export default async function AssetPage({
               ['Equipment class', asset.equipment_class || '—'],
               ['SWL (kg)', asset.swl_kg ? `${asset.swl_kg}` : '—'],
               ['YOM', asset.year_of_manufacture ? String(asset.year_of_manufacture) : '—'],
+              // The three plant attributes (migration 023) — only shown when
+              // the machine is plant, and only listed when one has been set.
+              ...(looksLikePlant(asset.equipment_class, asset.category)
+                ? ([
+                    ['Model', asset.model || '—'],
+                    ['Mast configuration', asset.mast_configuration || '—'],
+                    ['Reach (mm)', asset.reach_mm ? String(asset.reach_mm) : '—'],
+                  ] as [string, string][])
+                : []),
               ['Details', asset.details || '—', true],
               ['Notes', asset.notes || '—', true],
               ['Last examined', asset.last_examined_at ?? 'never'],
